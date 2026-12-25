@@ -1,0 +1,16 @@
+id = "dungeon"
+name = "Dungeon Explorer"
+version = "0.1.0-beta"
+description = "The Catacombs of Hypixel SkyBlock: a map with its rooms and score, puzzle and terminal solvers, waypoints, a leap menu, keys and doors, timers for the seventh floor, what Croesus' chests are worth, and more. Off until you turn it on. Right Shift or /de opens its menu. Follows HQL's theme."
+authors = ["Kriby45"]
+credits = "After NoammAddons (Noamm, GPL-3.0), Odin (odtheking, BSD-3-Clause) and Devonian (DocilElm and Ch1ck3nNeedsRNG, GPL-3.0). Room columns after dtMap (rice.who, BSD-3-Clause). Blood mob places from predever. Prices from hysky.de."
+license = "GPL-3.0-or-later"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[native]
+http = true
+game = "26.4.1"
+horizon = "0342a42bd8279d6d5ba4b06ef6f3271b797f5667"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"
