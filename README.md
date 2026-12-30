@@ -39,6 +39,7 @@ GPL-3.0-or-later, see `LICENSE`.
 
 - NoammAddons, by Noamm and contributors: GPL-3.0.
 - Devonian, by DocilElm and Ch1ck3nNeedsRNG: GPL-3.0.
+- The secret routes: Secret Routes Mod (https://github.com/yourboykyle/SecretRoutes), Copyright 2025 yourboykyle, wyannnnn (R-aMcC), zzyyrraa, Itplays, 3ppopka: GPL-3.0. Renamed and turned to this mod's rooms, 2026-12-30.
 - The places of the blood room's mobs: predever (clear.predever.com).
 - Odin, Copyright (c) 2025, odtheking, and the room columns of dtMap, Copyright (c) 2026, rice.who:
   BSD 3-Clause License, as follows.
