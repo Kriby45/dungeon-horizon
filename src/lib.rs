@@ -23,6 +23,7 @@ mod party;
 mod pen;
 mod puzzles;
 mod rooms;
+mod routes;
 mod run;
 mod seventh;
 mod sims;
@@ -68,6 +69,7 @@ pub struct All {
     looks: looks::Looks,
     tools: tools::Tools,
     pub spots: spots::Spots,
+    pub routes: routes::Routes,
 }
 const GENERAL: &[Feature] = &[
     feature(
@@ -100,15 +102,15 @@ const GENERAL: &[Feature] = &[
     )
     .starts(),
 ];
-const FEATURES: &[&[Feature]] = &[GENERAL, mapdraw::FEATURES, clear::FEATURES, spots::FEATURES, leap::FEATURES, foes::FEATURES, puzzles::FEATURES, seventh::FEATURES, devices::FEATURES, dragons::FEATURES, terms::FEATURES, sims::FEATURES, gear::FEATURES, chests::FEATURES, party::FEATURES, extra::FEATURES, looks::FEATURES, tools::FEATURES, stats::FEATURES];
+const FEATURES: &[&[Feature]] = &[GENERAL, mapdraw::FEATURES, clear::FEATURES, spots::FEATURES, routes::FEATURES, leap::FEATURES, foes::FEATURES, puzzles::FEATURES, seventh::FEATURES, devices::FEATURES, dragons::FEATURES, terms::FEATURES, sims::FEATURES, gear::FEATURES, chests::FEATURES, party::FEATURES, extra::FEATURES, looks::FEATURES, tools::FEATURES, stats::FEATURES];
 pub fn features() -> impl Iterator<Item = &'static Feature> {
     FEATURES.iter().copied().flatten()
 }
 pub const HUDS: &[&[hud::Element]] = &[mapdraw::HUDS, clear::HUDS, foes::HUDS, puzzles::HUDS, seventh::HUDS, devices::HUDS, dragons::HUDS, terms::HUDS, gear::HUDS, chests::HUDS, party::HUDS, extra::HUDS, looks::HUDS, tools::HUDS];
-pub const HEARS: &[world::Hears] = &[mapdraw::hear, clear::hear, foes::hear, puzzles::hear, seventh::hear, devices::hear, dragons::hear, terms::hear, leap::hear, spots::hear, gear::hear, chests::hear, party::hear, extra::hear, looks::hear, tools::hear];
+pub const HEARS: &[world::Hears] = &[mapdraw::hear, clear::hear, foes::hear, puzzles::hear, seventh::hear, devices::hear, dragons::hear, terms::hear, leap::hear, spots::hear, routes::hear, gear::hear, chests::hear, party::hear, extra::hear, looks::hear, tools::hear];
 /// What reads the bodies of packets.
 pub const READS: &[fn(&mut world::World, &dyn ClientHost, &str, &[u8])] = &[clear::read, foes::read, puzzles::read, seventh::read, devices::read, dragons::read, terms::read, leap::read];
-const MARKS: &[mark::Mark] = &[clear::mark, foes::mark, puzzles::mark, seventh::mark, devices::mark, dragons::mark, spots::mark, gear::mark, looks::mark, tools::mark];
+const MARKS: &[mark::Mark] = &[clear::mark, foes::mark, puzzles::mark, seventh::mark, devices::mark, dragons::mark, spots::mark, routes::mark, gear::mark, looks::mark, tools::mark];
 const STOPS: &[world::Stops] = &[puzzles::stops, devices::stops];
 
 static GUI: LazyLock<Mutex<gui::Gui>> = LazyLock::new(Mutex::default);
@@ -300,19 +302,21 @@ impl Hooks for Mod {
         });
     }
     fn register_client_commands(&self, _: &mut dyn ClientHost, event: &mut RegisterClientCommandsEvent<'_>) {
-        event.commands.extend(["de", "de hud", "de water", "de gyro", "de gyro berserk", "de gyro archer", "dungeonexplorer", "termsim", "ndw", "ndw add", "ndw edit", "ndw remove", "ndw clear", "croesusblacklist", "pcbl"].map(Command::new));
+        event.commands.extend(["de", "de hud", "de water", "de gyro", "de gyro berserk", "de gyro archer", "de route next", "de route back", "de route reset", "dungeonexplorer", "termsim", "ndw", "ndw add", "ndw edit", "ndw remove", "ndw clear", "croesusblacklist", "pcbl", "reparty"].map(Command::new));
     }
     fn command(&self, host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
         match event.command.trim() {
             "de" | "dungeonexplorer" => open(gui::Page::Menu),
             "de hud" => open(gui::Page::Hud),
             "de water" => puzzles::again(&mut world()),
+            "reparty" => party::reparty(&mut world()),
             "termsim" => {
                 sims::open(&mut world());
                 open(gui::Page::Sim);
             }
             other => match other.split_once(' ').unwrap_or((other, "")) {
                 ("de", words) if words.trim() == "gyro" || words.trim().starts_with("gyro ") => seventh::command(&mut world(), host, words.trim()[4..].trim()),
+                ("de", words) if words.trim().starts_with("route") => routes::command(&mut world(), words.trim()[5..].trim()),
                 ("ndw", words) => spots::command(&mut world(), host, words.trim()),
                 ("croesusblacklist", words) => chests::command(&mut world(), words.trim()),
                 ("pcbl", words) => party::command(&mut world(), words.trim()),

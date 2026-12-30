@@ -5,12 +5,12 @@ use crate::cfg::{Cat, Feature, checks, choice, feature, is, num, on, pick, slide
 use crate::hud::{Element, element};
 use crate::item;
 use crate::pen::{Pen, WHITE};
-use crate::run::Class;
+use crate::run::{Mate, Class};
 use crate::text::{plain, roman};
 use crate::world::{What, World};
 use mod_api::text::{TextClick, TextHover};
 use mod_api::{ClientHost, ScreenView, Text};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 const FLOORS: [&str; 8] = ["ENTRANCE", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN"];
 const TIERS: [&str; 5] = ["NORMAL", "HOT", "BURNING", "FIERY", "INFERNAL"];
@@ -98,6 +98,10 @@ pub struct Party {
     requeue: Option<u64>,
     /// Whom the party is to go to once its list has come, and when that is.
     gives: Option<(String, u64)>,
+    /// `/reparty`: when the list asked for is read, and whether it came.
+    reforms: Option<(u64, bool)>,
+    /// Whom `/reparty` still has to invite, and when the next one is.
+    back: (VecDeque<String>, u64),
     heads: Vec<(usize, u32, Vec<Class>)>,
 }
 /// "§b[MVP§c+§b] Steve", with or without a rank.
@@ -230,6 +234,9 @@ impl Party {
         } else if let Some(many) = said.strip_prefix("Party Members (") {
             let _ = many;
             self.all.clear();
+            if let Some(asked) = &mut self.reforms {
+                asked.1 = true;
+            }
         } else if let Some((role, _)) = [(Role::Leader, "Party Leader: "), (Role::Moderator, "Party Moderators: "), (Role::Member, "Party Members: ")].iter().find(|r| said.starts_with(r.1)) {
             self.list(line.split_once(": ").map_or(line, |l| l.1), *role);
         } else if said == "You left the party."
@@ -273,12 +280,40 @@ pub fn hear(w: &mut World, host: &dyn ClientHost, what: &What) {
             if let Some((part, _)) = w.all.party.gives.take_if(|g| w.now >= g.1) {
                 give(w, &part);
             }
+            reform(w);
             choose(w, w.run.class());
             if on("finder") && w.ticks % 4 == 0 {
                 read_finder(w, host);
             }
         }
         _ => {}
+    }
+}
+/// How long between `/reparty`'s disband and each of its invites, in milliseconds.
+const APART: u64 = 600;
+/// `/reparty`: asks who is in the party, to disband it and invite them all again.
+pub fn reparty(w: &mut World) {
+    if w.all.party.reforms.is_none() && w.all.party.back.0.is_empty() {
+        w.out.command("p list");
+        w.all.party.reforms = Some((w.now + LISTS, false));
+    }
+}
+/// The rest of `/reparty`, once the list has come.
+fn reform(w: &mut World) {
+    if let Some((_, listed)) = w.all.party.reforms.take_if(|r| w.now >= r.0) {
+        let others: VecDeque<String> = w.all.party.all.iter().filter(|m| m.name != w.own).map(|m| m.name.clone()).collect();
+        if !listed || others.is_empty() {
+            w.out.tell("&cReparty: nobody to invite back, or the party list did not come.");
+        } else if !w.all.party.leads(&w.own) {
+            w.out.tell("&cReparty: you are not the leader.");
+        } else {
+            w.out.command("p disband");
+            w.all.party.back = (others, w.now + APART);
+        }
+    }
+    if w.now >= w.all.party.back.1 && let Some(who) = w.all.party.back.0.pop_front() {
+        w.out.command(format!("p invite {who}"));
+        w.all.party.back.1 = w.now + APART;
     }
 }
 /// Who left and asked to be invited again.
@@ -446,13 +481,15 @@ pub fn sends(w: &mut World, command: &str) {
 }
 /// Whether the line is one of the list asked for, and what is written in its place.
 pub fn lists(w: &mut World, said: &str) -> Option<Option<Text>> {
+    // Classes are only those of the run being played.
+    let team: &[Mate] = if w.dungeon { &w.run.team } else { &[] };
     let party = &mut w.all.party;
     if party.dashes == 0 {
         return None;
     }
     if said.starts_with("-----") {
         party.dashes -= 1;
-        return Some((party.dashes == 0 && !party.all.is_empty()).then(|| listed(party, &w.own)));
+        return Some((party.dashes == 0 && !party.all.is_empty()).then(|| listed(party, &w.own, team)));
     }
     if said.starts_with("You are not") {
         party.dashes = 0;
@@ -461,7 +498,7 @@ pub fn lists(w: &mut World, said: &str) -> Option<Option<Text>> {
     let ours = said.trim().is_empty() || ["Party Members", "Party Leader: ", "Party Moderators: "].iter().any(|p| said.starts_with(p));
     ours.then_some(None)
 }
-fn listed(party: &Party, own: &str) -> Text {
+fn listed(party: &Party, own: &str, team: &[Mate]) -> Text {
     let line = |text: &str| crate::text::styled(&crate::text::amp(text));
     let button = |text: &str, command: String, tip: &str| {
         let mut text = line(text);
@@ -478,12 +515,19 @@ fn listed(party: &Party, own: &str) -> Text {
     all.sort_by_key(|m| m.role);
     for member in all {
         let mark = match member.role { Role::Leader => " &e(Leader)", Role::Moderator => " &e(Moderator)", Role::Member => "" };
-        out = out.append(line(&format!("\n  {}● {}{mark}", if member.away { "&c" } else { "&a" }, shown(member))));
+        out = out.append(line(&format!("\n  {}● {}{mark}", if member.away { "&c" } else { "&a" }, classed(member, team))));
         if leads && member.name != own {
             out = out.append(button(" &c[Kick]", format!("/p kick {}", member.name), &format!("&cKicks {}", member.name))).append(button(" &a[Transfer]", format!("/p transfer {}", member.name), &format!("&aTransfers the party to &f{}", member.name)));
         }
     }
     out.append(line("\n&9&m&l----------------------------------"))
+}
+/// "[M] > [MVP+] Steve": the initial of their class, in its colour, where it is known.
+fn classed(member: &Member, team: &[Mate]) -> String {
+    match team.iter().find(|m| m.name == member.name).map(|m| m.class).filter(|c| *c != Class::Empty) {
+        Some(class) => format!("{}[{}] §7> §r{}", class.code(), &class.name()[..1], shown(member)),
+        None => shown(member),
+    }
 }
 fn shown(member: &Member) -> String {
     if member.rank.is_empty() { format!("§7{}", member.name) } else { format!("{} {}", member.rank, member.name) }
@@ -708,6 +752,42 @@ mod tests {
         assert!(text.contains("Party Members (3)") && text.contains("[Kick]") && text.contains("[Disband]"), "{text}");
         assert_eq!(w.all.party.all.iter().map(|m| m.away).collect::<Vec<_>>(), [false, false, true]);
         assert!(lists(&mut w, "Hello").is_none());
+        assert!(!text.contains("] > "), "{text}");
+        // In a dungeon, each one's class goes before the name.
+        w.dungeon = true;
+        w.run.team = [("Own", Class::Mage), ("Alex", Class::Berserk)].map(|(name, class)| { let mut m = Mate::default(); (m.name, m.class) = (name.into(), class); m }).into();
+        sends(&mut w, "p list");
+        lists(&mut w, "-----");
+        let text = lists(&mut w, "-----").flatten().unwrap().plain();
+        assert!(text.contains("[M] > [MVP++] Own") && text.contains("[B] > [MVP] Alex") && !text.contains("] > Steve"), "{text}");
+    }
+    #[test]
+    fn a_reparty_disbands_and_invites_everyone_back() {
+        let _alone = alone();
+        let mut w = World::default();
+        w.own = "Own".into();
+        let host = Fake::default();
+        let tick = |w: &mut World, later: u64| {
+            w.now += later;
+            w.out = crate::world::Out::default();
+            hear(w, &host, &What::Tick);
+            std::iter::from_fn(|| w.out.next_command()).collect::<Vec<_>>()
+        };
+        reparty(&mut w);
+        assert_eq!(w.out.next_command().as_deref(), Some("p list"));
+        for line in ["§6Party Members (3)", "§eParty Leader: §6[MVP§c++§6] Own §a●", "§eParty Members: §b[MVP] Alex§a ● §7Steve§c ●", "§cAlex has disbanded nothing"] {
+            w.all.party.hear(line, &plain(line), "Own");
+        }
+        assert_eq!(tick(&mut w, LISTS), ["p disband"]);
+        w.all.party.hear("§6Own §ehas disbanded the party!", "Own has disbanded the party!", "Own");
+        assert_eq!(tick(&mut w, APART), ["p invite Alex"]);
+        assert_eq!(tick(&mut w, APART), ["p invite Steve"]);
+        assert!(tick(&mut w, APART).is_empty());
+        // A list that never comes disbands nothing.
+        w.all.party.join("Own", Role::Leader);
+        w.all.party.join("Alex", Role::Member);
+        reparty(&mut w);
+        assert!(tick(&mut w, LISTS).is_empty() && w.out.lines[0].contains("Reparty"));
     }
     #[test]
     fn requests_are_answered() {
