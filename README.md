@@ -2,14 +2,15 @@
 
 A native Horizon mod for the Catacombs of Hypixel SkyBlock. Its features and the look of its menu are
 after [NoammAddons](https://github.com/Noamm9/NoammAddons); the Terminal Solver and the Invincibility
-Timer are after Odin; the Terminal Display, the Deployables, the Croesus features and the keys of the
-Wither and Blood doors are after Devonian. It is written anew in Rust, and is not made or supported by
+Timer are after Odin; the Terminal Display, the Croesus features and the keys of the Wither and Blood
+doors are after Devonian. It is written anew in Rust, and is not made or supported by
 the authors of those mods.
 
 Install: put `dungeon.hmod` in `horizon-native-mods`, turn it on in the launcher, press **Compile**,
 start the game.
 
-- **Right Shift** or `/de`: the menu. Left click turns a feature on, right click opens its options.
+- **Right Shift** or `/de`: the menu, one window with a tab for each kind of feature. Click a name for its options, its switch (or a right click) to turn it on.
+- `/f1` to `/f7`, `/m1` to `/m7`: join that floor.
 - `/de hud`: move and size what is on the screen.
 - `/de water`: in the Water Board, finds a new way from the levers and doors as they are. A key can be chosen for it too.
 - `/termsim`: practise the terminals, with or without the solver; the records are apart.
@@ -19,6 +20,10 @@ start the game.
 - `/pcbl`: players whose party commands are not answered.
 
 The menu takes the colour of the theme chosen in HQL, or one of your own.
+
+Doors, starred mobs and secret routes can be shown as boxes; clutter such as dying mobs or damage numbers can be hidden.
+
+What is not about dungeons (camera, HUD and screen tweaks, gyro wand, wardrobe keys and so on) is in HQL since version 1.1.0: `/hql extras`.
 
 Mobs, keys, doors, secrets and players are only marked when you can see them. Nothing plays for you: a key or a click does
 one thing, Auto Requeue aside. Everything but the practice terminals is off until you turn it on in the menu; what refuses a wrong click, takes a key
@@ -32,6 +37,10 @@ or writes to the party has a switch of its own, off too.
 
 - `hysky.de`: prices, only in dungeons, in the Dungeon Hub and when an auction is made; nothing about you is sent.
 - `api.hypixel.net`: the public page of the mayor, without a key.
+
+## Secret routes
+
+On entering a room, the way to its next secret: a line, and the blocks to mine, to blow, to warp to and to click. `/de route next`, `back` and `reset` move in it. 98 rooms.
 
 ## Licence
 
