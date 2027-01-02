@@ -8,7 +8,7 @@ use crate::world::World;
 use mod_api::ClientHost;
 
 pub const FEATURES: &[Feature] = &[feature(
-    Cat::Floor7,
+    Cat::Terminals,
     "sims",
     "Terminal Simulator",
     ["Terminals to train on, as many as you like; also /termsim.", "Des terminaux pour s'entraîner, autant que voulu ; aussi avec /termsim."],

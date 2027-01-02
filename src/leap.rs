@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 const MAP: usize = 1;
 const WHEEL: usize = 2;
 pub const FEATURES: &[Feature] = &[feature(
-    Cat::Dungeon,
+    Cat::Party,
     "leapmenu",
     "Leap Menu",
     ["A menu of its own to leap with, and a message to the party.", "Un menu à part pour se téléporter, et un message à l'équipe."],

@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub const FEATURES: &[Feature] = &[
     feature(
-        Cat::Dungeon,
+        Cat::Run,
         "splits",
         "Run Splits",
         ["How long each part of the run took, by the clock and by the ticks of the server.", "La durée de chaque partie du donjon, à l'horloge et en ticks du serveur."],
@@ -30,7 +30,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Run,
         "blessings",
         "Blessing Display",
         ["The blessings found in the run, and their levels.", "Les bénédictions trouvées dans la partie, et leurs niveaux."],
@@ -44,34 +44,14 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Combat,
         "abilities",
         "Abilities",
         ["Keys for the abilities of your class. Set none to keep the game's.", "Des touches pour les capacités de votre classe."],
         &[key("abilities.ult", "Ultimate Keybind", ""), key("abilities.ability", "Ability Keybind", "")],
     ),
-    feature(Cat::Dungeon, "draft", "Architect Draft", ["Tells the party when your Architect's First Draft resets a puzzle.", "Dit à l'équipe quand votre Architect's First Draft réinitialise un puzzle."], &[toggle("draft.tell", "Announce Draft", true)]),
-    feature(Cat::Dungeon, "warp", "Warp Cooldown", ["How long until another run can be entered.", "Le temps avant de pouvoir entrer dans une autre partie."], &[]),
-    feature(
-        Cat::Misc,
-        "freeze",
-        "Freeze Display",
-        ["How long the server has said nothing.", "Depuis combien de temps le serveur ne répond plus."],
-        &[color("freeze.color", "Color", 0xFFF5_4927, false), slide("freeze.least", "Threshold", 500.0, 100.0, 2000.0, 100.0, "ms"), toggle("freeze.dungeons", "Only in Dungeons", true)],
-    ),
-    feature(Cat::Misc, "sbkick", "SB Kick", ["How long ago SkyBlock kicked you, to know when to join again.", "Depuis quand SkyBlock vous a expulsé, pour savoir quand revenir."], &[toggle("sbkick.tell", "Send Party Message", false)]),
-    feature(
-        Cat::Visual,
-        "clicks",
-        "CPS Display",
-        ["How many times a second you click, left and right.", "Combien de fois par seconde vous cliquez, à gauche et à droite."],
-        &[
-            pick("clicks.label", "CPS Label Position", 0, &["Right", "Left", "Hidden"]),
-            color("clicks.number", "CPS Number Color", 0xFFFF_FFFF, false),
-            color("clicks.line", "CPS Separator Color", 0xFFAA_AAAA, false),
-            color("clicks.word", "CPS Label Color", 0xFF55_FFFF, false).among("clicks.label", &[0, 1]),
-        ],
-    ),
+    feature(Cat::Puzzles, "draft", "Architect Draft", ["Tells the party when your Architect's First Draft resets a puzzle.", "Dit à l'équipe quand votre Architect's First Draft réinitialise un puzzle."], &[toggle("draft.tell", "Announce Draft", true)]),
+    feature(Cat::Run, "warp", "Warp Cooldown", ["How long until another run can be entered.", "Le temps avant de pouvoir entrer dans une autre partie."], &[]),
 ];
 
 /// The parts of a boss fight: the name of each, and what is said as it ends.
@@ -100,9 +80,8 @@ pub struct Extra {
     doors: u32,
     lines: Vec<String>,
     print: Option<u64>,
-    /// When a run was entered, and when SkyBlock threw the player out.
+    /// When a run was entered.
     entered: Option<u64>,
-    kicked: Option<u64>,
     /// Which ability a key asked for.
     pub ability: Option<bool>,
 }
@@ -116,9 +95,9 @@ fn defeated(said: &str) -> bool {
 pub fn hear(w: &mut World, _: &dyn ClientHost, what: &What) {
     match what {
         What::Left => {
-            // Going from one world to another ends neither wait.
-            let (entered, kicked) = (w.all.extra.entered, w.all.extra.kicked);
-            w.all.extra = Extra { entered, kicked, ..Extra::default() };
+            // Going from one world to another does not end the wait.
+            let entered = w.all.extra.entered;
+            w.all.extra = Extra { entered, ..Extra::default() };
         }
         What::Score { new, .. } if *new >= 300 && w.all.extra.score.is_none() => w.all.extra.score = Some(w.moment()),
         What::NecronDied => {
@@ -147,13 +126,6 @@ pub fn hear(w: &mut World, _: &dyn ClientHost, what: &What) {
 fn listen(w: &mut World, _: &str, said: &str) {
     if on("warp") && w.all.extra.entered.is_none_or(|at| w.now > at + 30_000) && crate::party::enters(said) {
         w.all.extra.entered = Some(w.now);
-    }
-    let thrown = matches!(said, "A kick occurred in your connection, so you were put in the SkyBlock lobby!" | "You were kicked while joining that server!");
-    if on("sbkick") && w.all.extra.kicked.is_none() && (thrown || said == "There was a problem joining SkyBlock, try again in a moment!") {
-        w.all.extra.kicked = Some(w.now);
-        if thrown && is("sbkick.tell") {
-            w.out.party("You were kicked while joining that server!");
-        }
     }
     if !w.dungeon {
         return;
@@ -252,20 +224,6 @@ pub fn cast(host: &mut dyn ClientHost, ultimate: bool) {
     }
 }
 
-/// When the last clicks were, each button's in its turn.
-static CLICKS: [[AtomicU64; 32]; 2] = [const { [const { AtomicU64::new(0) }; 32] }; 2];
-static NEXT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-pub fn clicked(button: usize, now: u64) {
-    if let Some(all) = CLICKS.get(button) {
-        all[NEXT[button].fetch_add(1, Relaxed) as usize % all.len()].store(now, Relaxed);
-    }
-}
-fn rate(button: usize, now: u64) -> usize {
-    CLICKS[button].iter().map(|c| c.load(Relaxed)).filter(|c| *c > 0 && *c + 1000 > now).count()
-}
-/// When the server last said it is there.
-pub static ALIVE: AtomicU64 = AtomicU64::new(0);
-
 pub const HUDS: &[Element] = &[
     element("splits", "Run Splits", [10.0, 180.0], || on("splits"), |pen, w, sample| {
         if w.dungeon && !w.all.extra.lines.is_empty() {
@@ -278,47 +236,6 @@ pub const HUDS: &[Element] = &[
         let left = w.all.extra.entered.and_then(|at| (at + 30_000).checked_sub(w.now)).filter(|n| *n > 0).or(sample.then_some(30_000))?;
         Some([pen.text(&format!("§bWarp Cooldown: §f{}s", left.div_ceil(1000)), [0.0; 2], WHITE), HEIGHT])
     }),
-    element("freeze", "Freeze Display", [480.0, 200.0], || on("freeze"), |pen, w, sample| {
-        let since = ALIVE.load(Relaxed);
-        let quiet = pen.now.saturating_sub(since);
-        let shows = since > 0 && quiet as f64 > num("freeze.least") && (w.dungeon || !is("freeze.dungeons"));
-        let text = format!("{}ms", if shows { quiet } else { sample.then_some(567)? });
-        pen.middle(&text, [0.0; 2], argb("freeze.color"), 1.0);
-        Some([pen.width(&text), HEIGHT])
-    })
-    .centred(),
-    element("sbkick", "SB Kick", [480.0, 250.0], || on("sbkick"), |pen, w, sample| {
-        let since = w.all.extra.kicked.map(|at| w.now.saturating_sub(at)).filter(|n| *n < 60_000 && !(w.dungeon && *n > 10_000)).or(sample.then_some(12_340))?;
-        Some(pen.centred(&[format!("§cLast kicked from SkyBlock §b{}s ago", cut(since as f64 / 1000.0, 2))]))
-    })
-    .centred()
-    .sized(1.5),
-    element("clicks", "CPS Display", [480.0, 440.0], || on("clicks"), |pen, w, sample| {
-        let rates = [rate(0, pen.now), rate(1, pen.now)];
-        // Not shown before the game is there.
-        if w.ticks == 0 && !sample {
-            return None;
-        }
-        let [left, line, right] = [rates[0].to_string(), " | ".to_owned(), rates[1].to_string()];
-        let (word, number) = (argb("clicks.word"), argb("clicks.number"));
-        let mut parts = vec![(left, number), (line, argb("clicks.line")), (right, number)];
-        match choice("clicks.label") {
-            0 => parts.push((" CPS".into(), word)),
-            1 => parts.insert(0, ("CPS ".into(), word)),
-            _ => {}
-        }
-        // The line between the two stays where it is.
-        let before = parts.iter().position(|p| p.0 == " | ").unwrap_or(0);
-        let mut x = -parts[..before].iter().map(|p| pen.width(&p.0)).sum::<f32>() - pen.width(" | ") / 2.0;
-        let mut wide = 0.0;
-        for (text, tint) in &parts {
-            let end = pen.text(text, [x, 0.0], *tint);
-            wide += end - x;
-            x = end;
-        }
-        Some([wide, HEIGHT])
-    })
-    .centred(),
 ];
 fn blessings(pen: &mut Pen, w: &World, sample: bool) -> Option<[f32; 2]> {
     const SHOWN: [(&str, &str); 5] = [("Power", "blessings.power"), ("Time", "blessings.time"), ("Wisdom", "blessings.wisdom"), ("Life", "blessings.life"), ("Stone", "blessings.stone")];
@@ -331,29 +248,6 @@ fn blessings(pen: &mut Pen, w: &World, sample: bool) -> Option<[f32; 2]> {
         y += HEIGHT;
     }
     (y > 0.0).then_some([wide, y])
-}
-
-/// What the line over the hotbar loses. Its parts stand apart by several spaces.
-pub fn shorten(line: &str, drops: impl Fn(&str) -> bool) -> Option<String> {
-    let mut parts: Vec<String> = vec![String::new()];
-    let mut spaces = String::new();
-    for c in line.chars() {
-        if c == ' ' {
-            spaces.push(c);
-            continue;
-        }
-        if spaces.len() > 2 && c != '§' || spaces.len() > 2 {
-            parts.push(String::new());
-        } else {
-            let last = parts.last_mut()?;
-            last.push_str(&spaces);
-        }
-        spaces.clear();
-        parts.last_mut()?.push(c);
-    }
-    let all = parts.len();
-    parts.retain(|p| !drops(plain(p).trim()));
-    (parts.len() < all).then(|| parts.join("     "))
 }
 
 #[cfg(test)]
@@ -380,21 +274,5 @@ mod tests {
         assert!(all.iter().any(|l| l.starts_with("§aBoss: 10,00")), "{all:?}");
         assert!(FIGHTS.len() >= 8, "{}", FIGHTS.len());
         assert!(ends("[BOSS] Crossed Livid: Impossible! How did you figure out which one I was?!", "[BOSS] Doctor Livid: Impossible! How did you figure out which one I was?!"));
-    }
-    #[test]
-    fn the_line_over_the_hotbar_is_shortened() {
-        let line = "§c1234/1234❤     §a567§a❈ Defense     §b200/300✎ Mana";
-        assert_eq!(shorten(line, |p| p.ends_with("❈ Defense")).as_deref(), Some("§c1234/1234❤     §b200/300✎ Mana"));
-        assert_eq!(shorten(line, |_| false), None);
-    }
-    #[test]
-    fn clicks_are_counted_for_a_second() {
-        for n in 0..5 {
-            clicked(0, 5000 + n * 100);
-        }
-        assert_eq!((rate(0, 5450), rate(0, 7000), rate(1, 5450)), (5, 0, 0));
-        let _alone = alone();
-        let log = drawn([960.0, 540.0], &Fake::default(), |pen| assert!((HUDS[5].draw)(pen, &World::default(), true).is_some()));
-        assert!(log.contains("CPS"));
     }
 }

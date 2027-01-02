@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 pub const FEATURES: &[Feature] = &[feature(
-    Cat::Dungeon,
+    Cat::Map,
     "routes",
     "Secret Routes",
     ["Draws the way to the next secret of the room. /de route next, back or reset moves in it.", "Trace le chemin vers le prochain secret de la salle. /de route next, back ou reset pour avancer, reculer ou recommencer."],
@@ -73,6 +73,9 @@ static TABLE: LazyLock<HashMap<String, Vec<Step>>> = LazyLock::new(|| {
 #[derive(Debug, Default)]
 pub struct Routes {
     done: HashMap<usize, usize>,
+    /// Where the player stood on coming into each room.
+    entry: HashMap<usize, Block>,
+    inside: Option<usize>,
 }
 
 fn away(a: Block, b: Block) -> i64 {
@@ -90,7 +93,19 @@ fn here(w: &World) -> Option<(&Room, &'static [Step], usize)> {
 
 pub fn hear(w: &mut World, _: &dyn ClientHost, what: &What) {
     if *what == What::Left {
+        w.all.routes.entry.clear();
+        w.all.routes.inside = None;
         return w.all.routes.done.clear();
+    }
+    if *what == What::Tick {
+        let room = w.room().map(|r| r.main);
+        if room != w.all.routes.inside {
+            w.all.routes.inside = room;
+            if let Some(main) = room {
+                let feet = w.feet.map(|n| n.floor() as i32);
+                w.all.routes.entry.insert(main, feet);
+            }
+        }
     }
     let Some((room, steps, now)) = here(w) else { return };
     let rest = steps.iter().enumerate().skip(now);
@@ -154,7 +169,14 @@ pub fn mark(w: &World, host: &dyn ClientHost, marks: &mut Marks) {
     let labels = is("routes.labels");
     let real = |all: &[Block]| all.iter().filter_map(|at| room.real(*at)).collect::<Vec<_>>();
     let Some(target) = room.real(step.at) else { return };
-    let path = real(&step.path);
+    let mut path = real(&step.path);
+    // For the first secret the way goes from the door one came in by, joining the route where
+    // it passes nearest.
+    if now == 0 && let Some(entry) = w.all.routes.entry.get(&room.main).copied() {
+        let nearest = (0..path.len()).min_by_key(|n| away(path[*n], entry)).unwrap_or(0);
+        path.drain(..nearest.min(path.len()));
+        path.insert(0, entry);
+    }
     if is("routes.line") {
         let tint = argb("routes.line_color") | 0xFF00_0000;
         let points: Vec<Point> = path.iter().copied().chain([target]).map(middle).collect();

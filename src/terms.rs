@@ -15,7 +15,7 @@ const ODIN: usize = 0;
 const CUSTOM: usize = 2;
 pub const FEATURES: &[Feature] = &[
     feature(
-        Cat::Floor7,
+        Cat::Terminals,
         "solver",
         "Terminal Solver",
         ["Shows what to click in the terminals of floor 7, and refuses the wrong clicks.", "Montre quoi cliquer dans les terminaux de l'étage 7, et refuse les mauvais clics."],
@@ -53,7 +53,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Floor7,
+        Cat::Terminals,
         "termdisplay",
         "Terminal Display",
         ["What is done of the section of terminals being fought for.", "Ce qui est fait de la section de terminaux en cours."],

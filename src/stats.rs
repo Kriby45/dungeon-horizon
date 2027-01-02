@@ -7,7 +7,7 @@ use mod_api::{ItemStack, Text};
 
 pub const FEATURES: &[Feature] = &[
     feature(
-        Cat::Dungeon,
+        Cat::Loot,
         "quality",
         "Item Quality",
         ["How good a piece the dungeon mobs drop is, and the floor it comes from, in its tooltip.", "La qualité des pièces lâchées par les mobs de donjon, et leur étage, dans leur infobulle."],

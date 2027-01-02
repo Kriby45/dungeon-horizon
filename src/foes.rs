@@ -1,7 +1,7 @@
 //! Who stands in the rooms: starred mobs, the party, the mobs of the blood room, and the bosses of
 //! floors 4 and 5. After NoammAddons' features of the same names; mobs are only marked in sight.
 
-use crate::cfg::{Cat, Feature, argb, color, feature, head, is, num, on, pick, slide, toggle};
+use crate::cfg::{Cat, Feature, argb, choice, color, feature, head, is, num, on, pick, slide, toggle};
 use crate::clear::{SOUNDS, ring};
 use crate::hud::{Element, element};
 use crate::json::Json;
@@ -20,7 +20,7 @@ use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 
 pub const FEATURES: &[Feature] = &[
     feature(
-        Cat::Dungeon,
+        Cat::Combat,
         "stars",
         "Star Mob Highlight",
         ["Outlines the starred mobs in sight.", "Entoure les mobs étoilés en vue."],
@@ -34,17 +34,30 @@ pub const FEATURES: &[Feature] = &[
             color("stars.color", "Star Mob Color", 0xFFFF_FF00, false),
             color("stars.fel", "Fel Color", 0xFFFF_AFAF, false),
             color("stars.bat", "Bat Color", 0xFF00_FF00, false).on("stars.bats"),
+            pick("stars.style", "Marked By", 0, &["Outline", "Box"]),
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Combat,
+        "clutter",
+        "Hide Clutter",
+        ["Leaves out what hides the fights.", "Retire ce qui gêne la vue pendant les combats."],
+        &[
+            toggle("clutter.dying", "Hide Dying Mobs", false),
+            toggle("clutter.damage", "Hide Damage Numbers", false),
+            toggle("clutter.tags", "Hide Unstarred Nametags", false),
+            toggle("clutter.skulls", "Hide Soulweaver Skulls", false),
+        ],
+    ),
+    feature(
+        Cat::Combat,
         "mates",
         "Teammate Highlight",
         ["Outlines your party in the colour of their class.", "Entoure votre équipe de la couleur de sa classe."],
         &[toggle("mates.glow", "Highlight Teammates", true), toggle("mates.name", "Show Teammate Name", true)],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Combat,
         "camp",
         "Blood Camp",
         ["Shows where and when the mobs of the blood room spawn.", "Montre où et quand apparaissent les mobs de la salle du sang."],
@@ -62,7 +75,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Combat,
         "breaker",
         "Breaker Helper",
         ["Another sound for the blocks your Dungeon Breaker breaks.", "Un autre son pour les blocs que casse votre Dungeon Breaker."],
@@ -73,7 +86,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Combat,
         "livid",
         "Livid Solver",
         ["Marks the right Livid of floor 5.", "Marque le vrai Livid de l'étage 5."],
@@ -90,7 +103,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Combat,
         "bear",
         "F4 Features",
         ["When the Spirit Bear spawns, and what matters of Thorn's fight.", "Quand le Spirit Bear apparaît, et ce qui compte dans le combat de Thorn."],
@@ -106,7 +119,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Combat,
         "beam",
         "Mage Beam",
         ["Draws the beam of mages as a clean line.", "Dessine le rayon des mages en une ligne nette."],
@@ -171,6 +184,10 @@ struct Beam {
 #[derive(Default)]
 pub struct Foes {
     stars: HashSet<u32>,
+    /// The starred mobs to draw a box around, when that is how they are marked.
+    boxes: Vec<(mod_api::EntityRef, u32)>,
+    /// Who wears the Soulweaver's skull, once looked at.
+    skulls: HashMap<u32, bool>,
     /// Marked for where they spawned, their name not seen yet.
     early: HashSet<u32>,
     plain: HashSet<u32>,
@@ -287,12 +304,17 @@ pub fn hear(w: &mut World, host: &dyn ClientHost, what: &What) {
             }
             if on("stars") && !w.boss {
                 stars(w, host);
+            } else {
+                w.all.foes.boxes.clear();
             }
             if w.boss && w.floor == 5 && on("livid") {
                 livid(w, host);
             }
             if w.boss && w.floor == 4 && on("bear") {
                 thorn(w, host);
+            }
+            if on("clutter") {
+                clutter(w, host);
             }
             if on("beam") {
                 beams(w);
@@ -340,8 +362,73 @@ pub fn hear(w: &mut World, host: &dyn ClientHost, what: &What) {
         _ => {}
     }
 }
+/// The skin of the skulls the Soulweaver Gloves send round their wearer.
+const SOULWEAVER: &str = "2f24ed6875304fa4a1f0c785b2cb6a6a72563e9f3e24ea55e18178452119aa66";
+/// "✧1,234✧", "12k": a number that flies off a mob that was hit.
+fn damage(name: &str) -> bool {
+    let text: String = plain(name).chars().filter(|c| !"✧✯⚔+♞♨✿❂☄ϟ ".contains(*c)).collect();
+    let short = text.ends_with(['k', 'M']);
+    let figures = text.trim_end_matches(['k', 'M']);
+    !name.ends_with('❤') && !figures.is_empty() && figures.chars().all(|c| c.is_ascii_digit() || c == ',' || (short && c == '.'))
+}
+fn decoded(text: &str) -> Vec<u8> {
+    let (mut out, mut held, mut bits) = (Vec::new(), 0u32, 0);
+    for c in text.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        held = (held << 6 | u32::from(value)) & 0xFF_FFFF;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((held >> bits) as u8);
+        }
+    }
+    out
+}
+fn weaves(stack: &mod_api::ItemStack) -> bool {
+    let Some(components) = stack.components() else { return false };
+    let said = format!("{:?}", components.as_nbt());
+    said.split(|c: char| !(c.is_ascii_alphanumeric() || "+/=".contains(c)))
+        .filter(|word| word.len() > 80)
+        .any(|word| String::from_utf8_lossy(&decoded(word)).contains(SOULWEAVER))
+}
+fn clutter(w: &mut World, host: &dyn ClientHost) {
+    let mut skulls = std::mem::take(&mut w.all.foes.skulls);
+    let (dying, numbers, tags, heads) = (is("clutter.dying"), is("clutter.damage"), is("clutter.tags"), is("clutter.skulls"));
+    let mut gone = Vec::new();
+    for near in &w.near {
+        if near.kind == "armor_stand" {
+            let name = plain(&near.name);
+            let health = name.ends_with('❤');
+            if numbers && damage(&near.name) || tags && health && !name.contains('✯') || dying && health && name.trim_end_matches('❤').trim_end().ends_with(" 0") {
+                gone.push(near.id);
+            }
+            if heads
+                && near.name.is_empty()
+                && *skulls.entry(near.id).or_insert_with(|| {
+                    let worn = host.client_living_snapshot(near.entity).and_then(|s| s.equipment);
+                    worn.is_some_and(|e| e.into_iter().flatten().any(|stack| weaves(&stack)))
+                })
+            {
+                gone.push(near.id);
+            }
+        } else if dying && near.kind != "player" && host.client_living_snapshot(near.entity).and_then(|s| s.health).is_some_and(|h| h <= 0.0) {
+            gone.push(near.id);
+        }
+    }
+    w.hidden.extend(gone.iter().copied());
+    w.nameless.extend(gone);
+    w.all.foes.skulls = skulls;
+}
 fn stars(w: &mut World, host: &dyn ClientHost) {
     let mut foes = std::mem::take(&mut w.all.foes);
+    foes.boxes.clear();
     // The rooms whose turn is known have their spawns placed.
     if is("stars.early") {
         for (n, room) in w.grid.rooms.iter().enumerate() {
@@ -406,6 +493,10 @@ fn stars(w: &mut World, host: &dyn ClientHost) {
             _ => {}
         }
         if foes.stars.contains(&near.id) || foes.early.contains(&near.id) {
+            if choice("stars.style") == 1 {
+                foes.boxes.push((near.entity, argb(if near.kind == "enderman" { "stars.fel" } else { "stars.color" })));
+                continue;
+            }
             w.glow.push((near.id, argb(if near.kind == "enderman" { "stars.fel" } else { "stars.color" })));
         }
     }
@@ -566,6 +657,12 @@ pub fn mark(w: &World, host: &dyn ClientHost, marks: &mut Marks) {
         return;
     }
     let foes = &w.all.foes;
+    if on("stars") {
+        for (entity, tint) in &foes.boxes {
+            let Some([x, y, z]) = entity.position_at(host, marks.partial) else { continue };
+            marks.bounds([x - 0.4, y, z - 0.4], [x + 0.4, y + 1.9, z + 0.4], *tint, Style::LINES);
+        }
+    }
     if on("mates") && is("mates.name") {
         for mate in w.run.others() {
             let Some([x, y, z]) = mate.entity.and_then(|e| e.position_at(host, marks.partial)) else { continue };

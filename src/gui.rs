@@ -1,7 +1,7 @@
-//! The menu, after NoammAddons' click GUI: a panel for each kind of feature, a window for the
-//! options of one, and a search.
+//! The menu: one window, with a tab for each kind of feature, the list of those of the open tab,
+//! the options of the one chosen at its side, and a search.
 
-use crate::cfg::{self, Act, CATS, Cat, Feature, Kind, Set, Value, change, cfg};
+use crate::cfg::{choice, self, Act, CATS, Cat, Feature, Kind, Set, Value, change, cfg};
 use crate::field::Field;
 use crate::hudedit::Editor;
 use crate::pen::{Ease, GRAY, HEIGHT, Pen, Rect, WHITE, accent, faded, from_hsb, hsb, inside, mix, rgba};
@@ -9,13 +9,14 @@ use crate::text::plain;
 use mod_api::CursorShape;
 use std::collections::HashMap;
 
-const WIDE: f32 = 112.0;
-const TOP: f32 = 22.0;
-const ROW: f32 = 16.0;
-const TALL: f32 = 350.0;
+/// The window, its header, and its two columns at the left.
+const SIZE: [f32; 2] = [800.0, 430.0];
+const HEAD: f32 = 30.0;
+const TABS: f32 = 104.0;
+const LIST: f32 = 166.0;
+const ROW: f32 = 20.0;
 const TITLE: f32 = 24.0;
 const PAD: f32 = 10.0;
-const CLOSE: f32 = 14.0;
 const SIDE: f32 = 100.0;
 const BACK: u32 = rgba(10, 10, 10, 100);
 const FAINT: u32 = rgba(255, 255, 255, 30);
@@ -41,15 +42,6 @@ pub enum Page {
     Sim,
 }
 
-struct Panel {
-    cat: Cat,
-    name: &'static str,
-    at: [f32; 2],
-    folded: bool,
-    scroll: f32,
-    ease: Ease,
-    drag: Option<[f32; 2]>,
-}
 /// What moves of an option's control.
 #[derive(Default)]
 struct Control {
@@ -67,9 +59,6 @@ enum Hold {
     Hue(usize),
     Shade(usize),
     Bar(f32),
-    Move([f32; 2]),
-    /// Which sides, where the pointer was, and the window then.
-    Size([bool; 4], [f32; 2], Rect),
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Row {
@@ -94,19 +83,24 @@ struct Window {
 #[derive(Default)]
 pub struct Gui {
     pub page: Page,
-    panels: Vec<Panel>,
+    /// The open tab, and the feature whose options show.
+    tab: usize,
+    selected: Option<&'static Feature>,
+    /// The options of the chosen one, at the side: one at most.
     windows: Vec<Window>,
+    /// Where the window was pulled to, and from where it is being pulled.
+    at: Option<[f32; 2]>,
+    grab: Option<[f32; 2]>,
+    scrolled: f32,
     search: Field,
     searching: bool,
-    tip: Option<(String, u64, [f32; 2])>,
-    hovered: Option<String>,
     pub editor: Editor,
+    hovered: Option<String>,
     pub wants: Vec<Want>,
     mouse: [f32; 2],
     size: [f32; 2],
     french: bool,
 }
-
 /// How near a feature is to what is searched; the least is the nearest.
 fn rank(feature: &Feature, asked: &str) -> Option<usize> {
     let flat = |t: &str| t.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect::<String>();
@@ -166,8 +160,16 @@ fn snapped(kind: Kind, n: f64) -> f64 {
 fn numbered(n: f64) -> String {
     format!("{}", (n * 1000.0).round() / 1000.0)
 }
+/// What an AZERTY keyboard writes where a QWERTY one has this key.
+fn azerty(last: &str) -> Option<&'static str> {
+    let keys = [("q", "A"), ("a", "Q"), ("w", "Z"), ("z", "W"), ("semicolon", "M"), ("m", ","), ("comma", ";"), ("period", ":"), ("slash", "!"), ("minus", ")"), ("apostrophe", "ù"), ("left.bracket", "^"), ("right.bracket", "$")];
+    keys.iter().find(|k| k.0 == last).map(|k| k.1)
+}
 /// A key as the player knows it.
 fn key_name(key: &str) -> String {
+    if choice("gui.layout") == 0 && let Some(name) = key.strip_prefix("key.keyboard.").and_then(azerty) {
+        return name.into();
+    }
     match key.rsplit_once('.') {
         None => "None".into(),
         Some((of, last)) if of.ends_with("mouse") => format!("Mouse {last}"),
@@ -196,82 +198,24 @@ fn groups(feature: &Feature) -> Vec<(&'static str, Vec<usize>)> {
 }
 
 impl Window {
-    fn new(feature: &'static Feature, step: f32, [sw, sh]: [f32; 2]) -> Self {
-        let [w, h] = if mapped(feature) { [250.0 + SIDE + 240.0, 300.0] } else { [250.0, 260.0] };
-        Self {
-            feature,
-            rect: [(sw - w) / 2.0 + step, (sh - h) / 2.0 + step, w, h],
-            scroll: 0.0,
-            ease: Ease::default(),
-            most: 0.0,
-            side: 0,
-            controls: HashMap::new(),
-            typing: None,
-            listening: None,
-            hold: None,
-            rows: Vec::new(),
-            view: [0.0; 4],
-        }
+    fn new(feature: &'static Feature) -> Self {
+        Self { feature, rect: [0.0; 4], scroll: 0.0, ease: Ease::default(), most: 0.0, side: 0, controls: HashMap::new(), typing: None, listening: None, hold: None, rows: Vec::new(), view: [0.0; 4] }
     }
-    fn least(&self) -> [f32; 2] {
-        if mapped(self.feature) { [180.0 + SIDE + 240.0, 200.0] } else { [180.0, 140.0] }
-    }
-    fn close_box(&self) -> Rect {
-        let [x, y, w, _] = self.rect;
-        [x + w - PAD - CLOSE, y + (TITLE - CLOSE) / 2.0, CLOSE, CLOSE]
-    }
-    fn fit(&mut self, [sw, sh]: [f32; 2]) {
-        let [least_w, least_h] = self.least();
-        let [x, y, w, h] = &mut self.rect;
-        *w = w.clamp(least_w, sw.max(least_w));
-        *h = h.clamp(least_h, sh.max(least_h));
-        *x = x.clamp(0.0, (sw - *w).max(0.0));
-        *y = y.clamp(0.0, (sh - *h).max(0.0));
-    }
-    /// The sides the pointer is on: left, top, right, bottom.
-    fn sides(&self, [mx, my]: [f32; 2]) -> [bool; 4] {
-        let [x, y, w, h] = self.rect;
-        if !inside([x - 3.0, y - 3.0, w + 6.0, h + 6.0], [mx, my]) {
-            return [false; 4];
-        }
-        [mx <= x + 3.0, my <= y + 3.0, mx >= x + w - 3.0, my >= y + h - 3.0]
-    }
-    fn follow(&mut self, mouse: [f32; 2], [sw, sh]: [f32; 2]) {
-        let [mx, my] = mouse;
-        match self.hold {
-            Some(Hold::Move([dx, dy])) => (self.rect[0], self.rect[1]) = (mx - dx, my - dy),
-            Some(Hold::Size([left, top, right, bottom], [fx, fy], [x, y, w, h])) => {
-                let [least_w, least_h] = self.least();
-                if left {
-                    self.rect[0] = (x + mx - fx).clamp(0.0, x + w - least_w);
-                    self.rect[2] = w + x - self.rect[0];
-                } else if right {
-                    self.rect[2] = (w + mx - fx).clamp(least_w, (sw - x).max(least_w));
-                }
-                if top {
-                    self.rect[1] = (y + my - fy).clamp(0.0, y + h - least_h);
-                    self.rect[3] = h + y - self.rect[1];
-                } else if bottom {
-                    self.rect[3] = (h + my - fy).clamp(least_h, (sh - y).max(least_h));
-                }
+    fn follow(&mut self, [_, my]: [f32; 2]) {
+        if let Some(Hold::Bar(grab)) = self.hold {
+            let thumb = self.thumb();
+            let room = self.view[3] - thumb[3];
+            if room > 0.0 {
+                self.scroll = ((my - self.view[1] - grab) / room).clamp(0.0, 1.0) * self.most;
+                self.ease = Ease::at(self.scroll);
             }
-            Some(Hold::Bar(grab)) => {
-                let thumb = self.thumb();
-                let room = self.view[3] - thumb[3];
-                if room > 0.0 {
-                    self.scroll = ((my - self.view[1] - grab) / room).clamp(0.0, 1.0) * self.most;
-                    self.ease = Ease::at(self.scroll);
-                }
-            }
-            _ => {}
         }
     }
     fn thumb(&self) -> Rect {
         let [x, y, w, h] = self.view;
         let tall = (h / (h + self.most) * h).max(18.0);
         [x + w - 2.0, y + if self.most > 0.0 { self.ease.value / self.most * (h - tall) } else { 0.0 }, 2.0, tall]
-    }
-    /// The options that show, with the room each takes.
+    }    /// The options that show, with the room each takes.
     fn lay(&mut self, now: u64) -> Vec<(Row, f32)> {
         let c = cfg();
         let sets = self.feature.sets;
@@ -342,24 +286,17 @@ impl Window {
         }
     }
 
-    fn draw(&mut self, pen: &mut Pen, focused: bool, hovered: bool, french: bool) -> Option<String> {
-        self.follow(pen.mouse, pen.size());
-        self.fit(pen.size());
+    /// The options of the feature, in the place the menu keeps for them.
+    fn draw(&mut self, pen: &mut Pen, hovered: bool, french: bool) -> Option<String> {
+        self.follow(pen.mouse);
         let [x, y, w, h] = self.rect;
         let map = mapped(self.feature);
         let lead = accent();
-        pen.rect([x - 2.0, y - 2.0, w + 4.0, h + 4.0], rgba(0, 0, 0, 70));
-        pen.rect([x, y, w, h], rgba(16, 16, 16, 235));
         if map {
             pen.rect([x, y + TITLE, SIDE, h - TITLE], rgba(10, 10, 10, 160));
         }
         pen.rect([x, y, w, TITLE], rgba(24, 24, 24, 245));
-        pen.rect([x, y, w, 2.0], faded(lead, if focused { 255.0 } else { 180.0 }));
-        pen.border([x, y, w, h], rgba(255, 255, 255, if focused { 40 } else { 24 }), 1.0);
-        pen.middle(&format!("§l{}", self.feature.name), [x + w / 2.0, y + 8.0], WHITE, 1.0);
-        let close = self.close_box();
-        pen.rect(close, if hovered && pen.over(close) { rgba(180, 60, 60, 220) } else { rgba(255, 255, 255, 18) });
-        pen.middle("×", [close[0] + CLOSE / 2.0, close[1] + 3.0], WHITE, 1.0);
+        pen.text(&format!("§l{}", self.feature.name), [x + PAD, y + 8.0], lead);
         let (left, right) = if map { (SIDE, 240.0) } else { (0.0, 0.0) };
         if map {
             for (n, (name, _)) in groups(self.feature).iter().enumerate() {
@@ -379,7 +316,6 @@ impl Window {
             let at = [preview[0] + (right - 128.0 * size) / 2.0, preview[1] + (preview[3] - tall * size) / 2.0];
             pen.clip(preview, |pen| pen.moved(at, size, |pen| crate::mapdraw::preview(pen)));
         }
-
         self.view = [x + left + PAD, y + TITLE + 8.0, w - left - right - 2.0 * PAD, h - TITLE - 16.0];
         let rows = self.lay(pen.now);
         let whole = rows.iter().map(|r| r.1 + 5.0).sum::<f32>() - 5.0;
@@ -428,20 +364,6 @@ impl Window {
             pen.rect(bar, rgba(255, 255, 255, if near { 24 } else { 15 }));
             let thumb = self.thumb();
             pen.rect(thumb, faded(lead, if near { 255.0 } else { 190.0 }));
-        }
-        let sides = match self.hold {
-            Some(Hold::Size(sides, ..)) => sides,
-            _ if hovered => self.sides(pen.mouse),
-            _ => [false; 4],
-        };
-        let shape = match (sides[0] || sides[2], sides[1] || sides[3]) {
-            (true, true) => Some(CursorShape::ResizeAll),
-            (true, false) => Some(CursorShape::ResizeEw),
-            (false, true) => Some(CursorShape::ResizeNs),
-            _ => None,
-        };
-        if let Some(shape) = shape {
-            pen.draw.request_cursor(shape);
         }
         tip
     }
@@ -605,49 +527,35 @@ impl Window {
         }
     }
 
-    /// A press inside the window; true when it closes it.
-    fn press(&mut self, mouse: [f32; 2], button: i32, wants: &mut Vec<Want>) -> bool {
-        let [x, y, w, _] = self.rect;
+    /// A press where the options are.
+    fn press(&mut self, mouse: [f32; 2], button: i32, wants: &mut Vec<Want>) {
+        let [x, y, ..] = self.rect;
         if let Some(n) = self.listening.take() {
             change().put(self.feature.sets[n].id, Value::Text(button_name(button)));
             wants.push(Want::Click(1.0));
-            return false;
+            return;
         }
         let left = button == 0;
-        if left && inside(self.close_box(), mouse) {
-            return true;
-        }
-        self.forget();
-        let sides = self.sides(mouse);
-        if left && sides != [false; 4] {
-            self.hold = Some(Hold::Size(sides, mouse, self.rect));
-            return false;
-        }
-        if left && inside([x, y, w, TITLE], mouse) {
-            self.hold = Some(Hold::Move([mouse[0] - x, mouse[1] - y]));
-            return false;
-        }
-        if left && mapped(self.feature) && mouse[0] <= x + SIDE {
+        self.forget();        if left && mapped(self.feature) && mouse[0] <= x + SIDE {
             let n = ((mouse[1] - y - TITLE - 4.0) / 20.0).floor();
             if n >= 0.0 && (n as usize) < groups(self.feature).len() && n as usize != self.side {
                 (self.side, self.scroll, self.ease) = (n as usize, 0.0, Ease::default());
                 wants.push(Want::Click(1.0));
             }
-            return false;
+            return;
         }
         let view = self.view;
         if left && self.most > 0.0 && inside([view[0] + view[2] - 5.0, view[1], 8.0, view[3]], mouse) {
             let thumb = self.thumb();
             let on = mouse[1] >= thumb[1] && mouse[1] <= thumb[1] + thumb[3];
             self.hold = Some(Hold::Bar(if on { mouse[1] - thumb[1] } else { thumb[3] / 2.0 }));
-            return false;
+            return;
         }
         if !left || !inside(view, mouse) {
-            return false;
+            return;
         }
-        let Some((Row::Set(n), rect)) = self.rows.iter().find(|r| inside(r.1, mouse)).copied() else { return false };
+        let Some((Row::Set(n), rect)) = self.rows.iter().find(|r| inside(r.1, mouse)).copied() else { return };
         self.pressed(n, rect, mouse, wants);
-        false
     }
     fn pressed(&mut self, n: usize, [x, y, w, _]: Rect, [mx, my]: [f32; 2], wants: &mut Vec<Want>) {
         let set = &self.feature.sets[n];
@@ -812,40 +720,69 @@ impl Gui {
         self.windows.clear();
         self.searching = false;
         self.search = Field::default();
-        self.tip = None;
         self.editor = Editor::default();
-        let c = cfg();
-        self.panels = CATS
-            .iter()
-            .enumerate()
-            .map(|(n, (cat, name))| {
-                let (at, folded) = c.panels.get(*name).copied().unwrap_or(([20.0 + n as f32 * (WIDE + 10.0), 20.0], false));
-                Panel { cat: *cat, name, at, folded, scroll: 0.0, ease: Ease::at(f32::from(u8::from(!folded))), drag: None }
-            })
-            .collect();
+        self.grab = None;
+        self.at = cfg().panels.get("window").map(|p| p.0);
+        match self.selected {
+            Some(feature) => self.show(feature.id),
+            None => self.turn(0),
+        }
     }
-    /// Opens the window of a feature, as the first press on it would.
+    /// Shows the options of a feature, in its tab.
     pub fn show(&mut self, id: &str) {
         if let Some(feature) = crate::features().find(|f| f.id == id) {
-            self.window(feature);
+            if let Some(tab) = CATS.iter().position(|c| c.0 == feature.cat) {
+                self.tab = tab;
+            }
+            self.choose(feature);
         }
     }
-    fn window(&mut self, feature: &'static Feature) {
-        if feature.sets.is_empty() {
-            return;
+    fn choose(&mut self, feature: &'static Feature) {
+        self.selected = Some(feature);
+        if self.windows.last().is_none_or(|w| w.feature.id != feature.id) {
+            self.windows.iter_mut().for_each(Window::forget);
+            self.windows.clear();
+            if !feature.sets.is_empty() {
+                self.windows.push(Window::new(feature));
+            }
         }
-        self.searching = false;
-        let own = match self.windows.iter().position(|w| w.feature.id == feature.id) {
-            Some(n) => self.windows.remove(n),
-            None => Window::new(feature, self.windows.len() as f32 * 18.0, if self.size == [0.0; 2] { [960.0, 540.0] } else { self.size }),
-        };
-        self.windows.push(own);
     }
-    /// The box of the search, and the button beside it.
-    fn bar(&self) -> [Rect; 2] {
+    fn turn(&mut self, tab: usize) {
+        (self.tab, self.scrolled, self.search, self.searching) = (tab, 0.0, Field::default(), false);
+        if let Some(first) = self.listed().first().copied() {
+            self.choose(first);
+        }
+    }
+    /// What the list shows: what is searched, in every tab, else what the open one has.
+    fn listed(&self) -> Vec<&'static Feature> {
+        let asked = self.search.text.trim();
+        if asked.is_empty() {
+            return listed(CATS[self.tab].0, "", crate::gui::rough);
+        }
+        CATS.iter().flat_map(|c| listed(c.0, asked, crate::gui::rough)).collect()
+    }
+    fn frame(&self) -> Rect {
         let [w, h] = self.size;
-        let bar = [w / 2.0 - 75.0, h - 40.0, 150.0, 22.0];
-        [bar, [bar[0] + 156.0, bar[1], 22.0, 22.0]]
+        let [x, y] = self.at.unwrap_or([(w - SIZE[0]) / 2.0, (h - SIZE[1]) / 2.0 - 8.0]);
+        [x.clamp(0.0, (w - SIZE[0]).max(0.0)).round(), y.clamp(0.0, (h - SIZE[1]).max(0.0)).round(), SIZE[0], SIZE[1]]
+    }
+    /// The box of the search, and the button of the HUD.
+    fn bar(&self) -> [Rect; 2] {
+        let [x, y, w, _] = self.frame();
+        [[x + w - 196.0, y + 4.0, 160.0, 22.0], [x + w - 30.0, y + 4.0, 22.0, 22.0]]
+    }
+    fn tab_row(&self, n: usize) -> Rect {
+        let [x, y, ..] = self.frame();
+        [x, y + HEAD + 4.0 + n as f32 * 24.0, TABS, 22.0]
+    }
+    /// Where the list is.
+    fn column(&self) -> Rect {
+        let [x, y, _, h] = self.frame();
+        [x + TABS, y + HEAD + 4.0, LIST, h - HEAD - 8.0]
+    }
+    fn side(&self) -> Rect {
+        let [x, y, w, h] = self.frame();
+        [x + TABS + LIST, y + HEAD, w - TABS - LIST, h - HEAD]
     }
     pub fn draw(&mut self, pen: &mut Pen) {
         self.french = pen.host.translate("dungeon.french").as_deref() == Some("1");
@@ -864,128 +801,92 @@ impl Gui {
         });
     }
     fn draw_menu(&mut self, pen: &mut Pen) {
-        let [w, h] = pen.size();
+        let [sw, sh] = pen.size();
         let lead = accent();
         self.hovered = None;
-        pen.down([0.0, 0.0, w, h], rgba(0, 0, 0, 100), rgba(0, 0, 0, 150));
+        if let Some([dx, dy]) = self.grab {
+            self.at = Some([pen.mouse[0] - dx, pen.mouse[1] - dy]);
+        }
+        pen.down([0.0, 0.0, sw, sh], rgba(0, 0, 0, 100), rgba(0, 0, 0, 150));
+        let [x, y, w, h] = self.frame();
+        pen.rect([x - 2.0, y - 2.0, w + 4.0, h + 4.0], rgba(0, 0, 0, 70));
+        pen.rect([x, y, w, h], rgba(16, 16, 16, 238));
+        pen.rect([x, y, w, HEAD], rgba(26, 26, 26, 250));
+        pen.rect([x, y, w, 2.0], lead);
+        pen.rect([x, y + HEAD, TABS, h - HEAD], rgba(8, 8, 8, 190));
+        pen.rect([x + TABS, y + HEAD, LIST, h - HEAD], rgba(12, 12, 12, 190));
+        pen.border([x, y, w, h], rgba(255, 255, 255, 32), 1.0);
+        pen.text("§lDungeon Explorer", [x + 10.0, y + 11.0], lead);
         let [bar, hud] = self.bar();
-        pen.rect(bar, rgba(15, 15, 15, 200));
+        pen.rect(bar, rgba(8, 8, 8, 220));
         pen.rect([bar[0], bar[1] + 20.0, bar[2], 2.0], if self.searching { lead } else { FAINT });
         if self.search.text.is_empty() && !self.searching {
-            pen.middle("§8Search...", [w / 2.0, bar[1] + 7.0], GRAY, 1.0);
+            pen.middle("§8Search...", [bar[0] + bar[2] / 2.0, bar[1] + 7.0], GRAY, 1.0);
         } else {
             self.search.draw(pen, [bar[0] + 4.0, bar[1], bar[2] - 8.0, 21.0], self.searching);
         }
         let over = pen.over(hud);
-        let sign = if over { lead } else { WHITE };
-        pen.rect(hud, rgba(15, 15, 15, 200));
+        pen.rect(hud, rgba(8, 8, 8, 220));
         pen.rect([hud[0], hud[1] + 20.0, 22.0, 2.0], if over { lead } else { FAINT });
-        let (cx, cy) = (hud[0] + 11.0, hud[1] + 11.0);
-        pen.quad([[cx, cy - 6.0], [cx - 6.0, cy], [cx, cy + 6.0], [cx + 6.0, cy]], if over { faded(lead, 40.0) } else { rgba(255, 255, 255, 12) });
-        for (a, b) in [([0.0, -3.0], [0.0, 3.0]), ([-3.0, 0.0], [3.0, 0.0])] {
-            pen.line([cx + a[0], cy + a[1]], [cx + b[0], cy + b[1]], sign, 1.0);
-        }
-        for (a, b) in [([-2.0, -3.0], [0.0, -5.0]), ([2.0, -3.0], [0.0, -5.0]), ([-2.0, 3.0], [0.0, 5.0]), ([2.0, 3.0], [0.0, 5.0])] {
-            pen.line([cx + a[0], cy + a[1]], [cx + b[0], cy + b[1]], sign, 1.0);
-            pen.line([cx + a[1], cy + a[0]], [cx + b[1], cy + b[0]], sign, 1.0);
-        }
+        pen.middle("HUD", [hud[0] + 11.0, hud[1] + 7.0], if over { lead } else { WHITE }, 0.8);
         if over {
             self.hovered = Some(if self.french { "Déplace les éléments de l'écran" } else { "Moves the elements of the HUD" }.to_owned());
         }
-        let covered = self.windows.iter().any(|w| inside(w.rect, pen.mouse));
-        let order = |p: &Panel| p.drag.is_some();
-        for dragged in [false, true] {
-            for n in 0..self.panels.len() {
-                if order(&self.panels[n]) == dragged {
-                    self.draw_panel(pen, n, covered);
-                }
+        let searched = !self.search.text.trim().is_empty();
+        for (n, (_, name)) in CATS.iter().enumerate() {
+            let row = self.tab_row(n);
+            let own = n == self.tab && !searched;
+            if own {
+                pen.rect(row, faded(lead, 60.0));
+                pen.rect([row[0], row[1], 2.0, row[3]], lead);
+            } else if pen.over(row) {
+                pen.rect(row, rgba(255, 255, 255, 14));
             }
+            pen.text(name, [row[0] + 10.0, row[1] + 7.0], if own { WHITE } else { GRAY });
         }
-        let top = self.windows.iter().rposition(|w| inside(w.rect, pen.mouse));
-        let last = self.windows.len().saturating_sub(1);
-        for (n, window) in self.windows.iter_mut().enumerate() {
-            if let Some(tip) = window.draw(pen, n == last, top == Some(n), self.french) {
-                self.hovered = Some(tip);
-            }
-        }
-        self.draw_tip(pen);
-    }
-    fn draw_panel(&mut self, pen: &mut Pen, n: usize, covered: bool) {
-        let asked = self.search.text.clone();
-        let panel = &mut self.panels[n];
-        if let Some([dx, dy]) = panel.drag {
-            panel.at = [(pen.mouse[0] - dx).round(), (pen.mouse[1] - dy).round()];
-        }
-        let all = listed(panel.cat, &asked, |t| pen.width(t));
-        let searched = !asked.trim().is_empty();
-        if all.is_empty() && searched {
-            return;
-        }
-        let open = panel.ease.go(f32::from(u8::from(!panel.folded || searched)), pen.now, 150);
-        let [x, y] = panel.at;
-        let lead = accent();
-        pen.rect([x, y, WIDE, TOP], rgba(20, 20, 20, 230));
-        pen.rect([x, y, WIDE, 2.0], lead);
-        pen.middle(&format!("§l{}", panel.name), [x + WIDE / 2.0, y + 7.0], WHITE, 1.0);
-        if open < 0.01 {
-            return;
-        }
-        let whole = all.len() as f32 * ROW;
-        let shown = whole.min(TALL);
-        panel.scroll = panel.scroll.clamp(0.0, whole - shown);
-        let (from, scroll) = (y + TOP, panel.scroll);
-        let mut tip = None;
-        pen.clip([x - 4.0, from, WIDE + 8.0, (shown * open).floor()], |pen| {
+        let all = self.listed();
+        let column = self.column();
+        self.scrolled = self.scrolled.clamp(0.0, (all.len() as f32 * ROW - column[3]).max(0.0));
+        let (scrolled, selected) = (self.scrolled, self.selected.map(|f| f.id));
+        pen.clip(column, |pen| {
             let c = cfg();
             for (n, feature) in all.iter().enumerate() {
-                let row = [x, from + n as f32 * ROW - scroll, WIDE, ROW];
-                if row[1] + ROW <= from || row[1] >= from + shown {
+                let row = [column[0], column[1] + n as f32 * ROW - scrolled, LIST, ROW];
+                if row[1] + ROW <= column[1] || row[1] >= column[1] + column[3] {
                     continue;
                 }
-                pen.rect(row, rgba(15, 15, 15, 180));
-                if c.feature(feature.id) {
-                    pen.rect(row, faded(lead, 100.0));
-                    pen.rect([x, row[1], 2.0, ROW], lead);
+                if selected == Some(feature.id) {
+                    pen.rect(row, rgba(255, 255, 255, 22));
+                } else if pen.over(row) && pen.over(column) {
+                    pen.rect(row, rgba(255, 255, 255, 10));
                 }
-                if !covered && tip.is_none() && pen.over(row) && inside([x, from, WIDE, shown * open], pen.mouse) {
-                    pen.rect(row, FAINT);
-                    tip = Some(*feature);
-                }
-                pen.middle(feature.name, [x + WIDE / 2.0, row[1] + 4.0], WHITE, 1.0);
+                let on = c.feature(feature.id);
+                pen.text(feature.name, [row[0] + 8.0, row[1] + 6.0], if on { WHITE } else { GRAY });
+                let (sx, sy) = (row[0] + LIST - 24.0, row[1] + 7.0);
+                pen.rect([sx, sy, 16.0, 6.0], if on { faded(lead, 120.0) } else { rgba(50, 50, 50, 200) });
+                pen.rect([sx + if on { 9.0 } else { -1.0 }, sy - 1.0, 8.0, 8.0], if on { lead } else { rgba(150, 150, 150, 255) });
             }
         });
-        if whole > shown && !panel.folded {
-            let tall = shown / whole * shown;
-            pen.rect([x + WIDE - 2.0, from + scroll / (whole - shown) * (shown - tall), 2.0, tall], WHITE);
+        let side = self.side();
+        if let Some(window) = self.windows.last_mut() {
+            window.rect = side;
+            let within = pen.over(side);
+            if let Some(tip) = window.draw(pen, within, self.french) {
+                self.hovered = Some(tip);
+            }
+        } else if let Some(feature) = self.selected {
+            pen.text(&format!("§l{}", feature.name), [side[0] + PAD, side[1] + 8.0], lead);
         }
-        if let Some(feature) = tip {
-            self.hovered = Some(feature.tip[usize::from(self.french)].to_owned());
-        }
-    }
-    fn draw_tip(&mut self, pen: &mut Pen) {
-        let Some(text) = self.hovered.clone().filter(|t| !t.is_empty()) else {
-            self.tip = None;
-            return;
-        };
-        let [mx, my] = pen.mouse;
-        let since = match &self.tip {
-            Some((_, since, at)) if (at[0] - mx).abs() <= 5.0 && (at[1] - my).abs() <= 5.0 => *since,
-            _ => pen.now,
-        };
-        self.tip = Some((text.clone(), since, pen.mouse));
-        if pen.now.saturating_sub(since) < 500 {
-            return;
-        }
-        let lines = pen.wrap(&text, 150.0);
-        let [sw, sh] = pen.size();
-        let wide = lines.iter().map(|l| pen.width(l)).fold(0.0, f32::max) + 12.0;
-        let tall = lines.len() as f32 * (HEIGHT + 2.0) + 9.0;
-        let x = if mx + 12.0 + wide > sw { mx - wide - 4.0 } else { mx + 12.0 };
-        let y = if my + 12.0 + tall > sh { sh - tall - 4.0 } else { my + 12.0 };
-        pen.rect([x, y, wide, tall], rgba(10, 10, 10, 240));
-        pen.rect([x, y, wide, 1.5], accent());
-        for (n, line) in lines.iter().enumerate() {
-            pen.text(line, [x + 6.0, y + 6.0 + n as f32 * (HEIGHT + 2.0)], WHITE);
+        // Under the window, where it hides none of its lines: what the pointer is on, else what the chosen one does.
+        let about = self.selected.map(|f| f.tip[usize::from(self.french)].to_owned());
+        if let Some(text) = self.hovered.clone().or(about).filter(|t| !t.is_empty()) {
+            let lines = pen.wrap(&text, w - 16.0);
+            let tall = lines.len() as f32 * (HEIGHT + 2.0) + 7.0;
+            let at = (y + h + 3.0).min(sh - tall);
+            pen.rect([x, at, w, tall], rgba(10, 10, 10, 235));
+            for (n, line) in lines.iter().enumerate() {
+                pen.text(line, [x + 8.0, at + 5.0 + n as f32 * (HEIGHT + 2.0)], WHITE);
+            }
         }
     }
 
@@ -994,27 +895,15 @@ impl Gui {
         if self.page == Page::Hud {
             return self.editor.press(mouse, button, shift, &mut self.wants);
         }
-        if let Some(n) = self.windows.iter().rposition(|w| inside(w.rect, mouse)) {
-            self.searching = false;
-            let mut window = self.windows.remove(n);
-            self.windows.iter_mut().for_each(Window::forget);
-            if !window.press(mouse, button, &mut self.wants) {
-                self.windows.push(window);
+        if let Some(window) = self.windows.last_mut() {
+            if inside(window.rect, mouse) {
+                self.searching = false;
+                return window.press(mouse, button, &mut self.wants);
             }
-            return;
+            window.forget();
         }
-        self.windows.iter_mut().for_each(Window::forget);
         self.searching = false;
-        if let Some(panel) = self.panels.iter_mut().find(|p| inside([p.at[0], p.at[1], WIDE, TOP], mouse)) {
-            if button == 0 {
-                panel.drag = Some([mouse[0] - panel.at[0], mouse[1] - panel.at[1]]);
-            } else if button == 1 {
-                panel.folded = !panel.folded;
-                self.wants.push(Want::Click(if panel.folded { 0.8 } else { 1.1 }));
-                self.settle();
-            }
-            return;
-        }
+        let [x, y, w, _] = self.frame();
         let [bar, hud] = self.bar();
         if inside(hud, mouse) {
             if button == 0 {
@@ -1022,45 +911,38 @@ impl Gui {
                 self.page = Page::Hud;
                 self.editor = Editor::default();
             }
-            return;
-        }
-        if inside(bar, mouse) {
+        } else if inside(bar, mouse) {
             self.searching = true;
             if button == 1 {
                 self.search = Field::default();
             }
             self.wants.push(Want::Click(1.1));
-            return;
-        }
-        for n in (0..self.panels.len()).rev() {
-            let panel = &self.panels[n];
-            let searched = !self.search.text.trim().is_empty();
-            if panel.folded && !searched {
-                continue;
+        } else if inside([x, y, w, HEAD], mouse) {
+            if button == 0 {
+                self.grab = Some([mouse[0] - x, mouse[1] - y]);
             }
-            let from = panel.at[1] + TOP;
-            let all = listed(panel.cat, &self.search.text, crate::gui::rough);
-            let shown = (all.len() as f32 * ROW).min(TALL);
-            if inside([panel.at[0], from, WIDE, shown], mouse) {
-                let feature = all.get(((mouse[1] - from + panel.scroll) / ROW) as usize).copied();
-                match (feature, button) {
-                    (Some(feature), 0) => {
-                        let on = change().switch(feature.id);
-                        self.wants.push(Want::Click(if on { 1.1 } else { 0.9 }));
-                    }
-                    (Some(feature), 1) => self.window(feature),
-                    _ => {}
-                }
-                return;
+        } else if let Some(tab) = (0..CATS.len()).find(|n| inside(self.tab_row(*n), mouse)) {
+            self.turn(tab);
+            self.wants.push(Want::Click(1.0));
+        } else if inside(self.column(), mouse) {
+            let column = self.column();
+            let at = ((mouse[1] - column[1] + self.scrolled) / ROW) as usize;
+            let Some(feature) = self.listed().get(at).copied() else { return };
+            // Its switch, or the right button, turns it; its name shows what it has.
+            if button == 1 || button == 0 && mouse[0] >= column[0] + LIST - 30.0 {
+                let on = change().switch(feature.id);
+                self.wants.push(Want::Click(if on { 1.1 } else { 0.9 }));
+            } else if button == 0 {
+                self.wants.push(Want::Click(1.0));
             }
+            self.choose(feature);
         }
     }
-    /// Remembers where the panels are.
+    /// Remembers where the window is.
     fn settle(&mut self) {
+        let [x, y, ..] = self.frame();
         let mut c = change();
-        for p in &self.panels {
-            c.panels.insert(p.name.to_owned(), (p.at, p.folded));
-        }
+        c.panels.insert("window".to_owned(), ([x, y], false));
         c.dirty = true;
     }
     pub fn release(&mut self) {
@@ -1068,7 +950,7 @@ impl Gui {
             return self.editor.release();
         }
         self.windows.iter_mut().for_each(|w| w.hold = None);
-        if self.panels.iter_mut().fold(false, |any, p| p.drag.take().is_some() || any) {
+        if self.grab.take().is_some() {
             self.settle();
         }
     }
@@ -1077,12 +959,10 @@ impl Gui {
         if self.page == Page::Hud {
             return self.editor.wheel(mouse, up);
         }
-        if let Some(window) = self.windows.iter_mut().rfind(|w| inside(w.rect, mouse)) {
+        if inside(self.column(), mouse) {
+            self.scrolled = (self.scrolled - up * ROW).max(0.0);
+        } else if let Some(window) = self.windows.last_mut() {
             window.scroll = (window.scroll - up * 30.0).clamp(0.0, window.most);
-            return;
-        }
-        if let Some(panel) = self.panels.iter_mut().rfind(|p| inside([p.at[0], p.at[1], WIDE, TOP + TALL], mouse)) {
-            panel.scroll = (panel.scroll - up * 15.0).max(0.0);
         }
     }
     /// A key pressed, by the game's name of it.
@@ -1101,9 +981,7 @@ impl Gui {
             return;
         }
         if name == "escape" {
-            if let Some(mut window) = self.windows.pop() {
-                window.forget();
-            } else if self.searching {
+            if self.searching {
                 self.searching = false;
             } else {
                 self.wants.push(Want::Leave);
@@ -1114,6 +992,7 @@ impl Gui {
             self.searching = !self.searching;
         } else if self.searching {
             self.search.edit(name, control, paste, 40, |_| true);
+            self.scrolled = 0.0;
         }
     }
     pub fn typed(&mut self, c: char) {

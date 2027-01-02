@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 pub const FEATURES: &[Feature] = &[feature(
-    Cat::Dungeon,
+    Cat::Puzzles,
     "puzzles",
     "Puzzle Solvers",
     ["Shows the solution of each puzzle.", "Montre la solution de chaque énigme."],
@@ -52,6 +52,7 @@ pub const FEATURES: &[Feature] = &[feature(
         toggle("puzzles.weirdos_block", "Block Wrong Chests", false).tip("Refuses the clicks on a wrong chest.", "Refuse les clics sur un mauvais coffre.").on("puzzles.weirdos"),
         color("puzzles.weirdos_right", "Correct Chest Color", 0xFF00_FF00, true).on("puzzles.weirdos"),
         color("puzzles.weirdos_wrong", "Wrong Chest Color", 0xFFFF_0000, true).on("puzzles.weirdos"),
+            toggle("puzzles.weirdos_hide", "Hide Wrong Chests", false).tip("Only the right chest is marked.", "Seul le bon coffre est marqué.").on("puzzles.weirdos"),
         head("Tic Tac Toe"),
         toggle("puzzles.tic", "Tic Tac Toe Solver", true),
         toggle("puzzles.tic_block", "Prevent Miss Click", false).on("puzzles.tic"),
@@ -231,7 +232,7 @@ pub fn hear(w: &mut World, host: &dyn ClientHost, what: &What) {
                 hear_quiz(w, said);
             }
             if is("puzzles.weirdos") {
-                hear_weirdos(w, said);
+                hear_weirdos(w, host, said);
             }
         }
         What::Use { at, name } => used(w, *at, name, host),
@@ -392,18 +393,32 @@ fn weirdo(said: &str) -> Option<bool> {
     let is = |[start, end]: &[&str; 2]| if end.is_empty() { said == *start } else { said.len() > start.len() + end.len() && said.starts_with(start) && said.ends_with(end) };
     if HONEST.iter().any(is) { Some(true) } else { LYING.iter().any(is).then_some(false) }
 }
-fn hear_weirdos(w: &mut World, said: &str) {
+/// The chest beside the one who stands at `at`: the block the room's turn tells, else the
+/// nearest chest around.
+fn chest_beside(blocks: Option<&dyn Blocks>, at: Block, told: Block) -> Block {
+    let Some(blocks) = blocks else { return told };
+    let holds = |at: Block| matches!(blocks.name(at), Some("chest" | "trapped_chest"));
+    if holds(told) {
+        return told;
+    }
+    let [x, _, z] = at;
+    let around = [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]];
+    around.into_iter().flat_map(|[dx, dz]| [69, 70, 68].map(|y| [x + dx, y, z + dz])).find(|at| holds(*at)).unwrap_or(told)
+}
+fn hear_weirdos(w: &mut World, host: &dyn ClientHost, said: &str) {
     let Some(room) = w.inside("Three Weirdos") else { return };
     let Some((who, said)) = said.strip_prefix("[NPC] ").and_then(|s| s.split_once(": ")) else { return };
     let Some(right) = weirdo(said) else { return };
     let Some(stand) = w.stands().find(|s| s.name.contains(who)) else { return };
     let [x, _, z] = block_of(stand.at);
     let [dx, _, dz] = turned([1, 0, 0], 360 - room.turn);
-    let chest = [x + dx, 69, z + dz];
+    let ground = Ground::of(host);
+    let chest = chest_beside(ground.as_ref().map(|g| g as &dyn Blocks), block_of(stand.at), [x + dx, 69, z + dz]);
     if right {
         w.all.puzzles.chest = Some(chest);
+        w.all.puzzles.chests.retain(|c| *c != chest);
         w.out.sound("minecraft:block.note_block.pling", 2.0, 1.0);
-    } else if !w.all.puzzles.chests.contains(&chest) {
+    } else if !w.all.puzzles.chests.contains(&chest) && w.all.puzzles.chest != Some(chest) {
         w.all.puzzles.chests.push(chest);
     }
 }
@@ -1033,7 +1048,9 @@ pub fn mark(w: &World, host: &dyn ClientHost, marks: &mut Marks) {
     if let Some(at) = all.chest {
         boxed(marks, at, argb("puzzles.weirdos_right"));
     }
-    all.chests.iter().for_each(|at| boxed(marks, *at, argb("puzzles.weirdos_wrong")));
+    if !is("puzzles.weirdos_hide") {
+        all.chests.iter().for_each(|at| boxed(marks, *at, argb("puzzles.weirdos_wrong")));
+    }
     if room.data.name == "Tic Tac Toe" && is("puzzles.tic") && let Some(ground) = Ground::of(host) {
         // One button, even when others are as good.
         if let Some(at) = all.tic.best.iter().find(|at| ground.name(**at) == Some("stone_button")) {

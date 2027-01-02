@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub const FEATURES: &[Feature] = &[
     feature(
-        Cat::Dungeon,
+        Cat::Loot,
         "croesus",
         "Croesus Profit",
         ["What each chest of a run is worth, in Croesus' menu, and which two are worth the most.", "Ce que vaut chaque coffre d'une partie, dans le menu de Croesus, et les deux qui valent le plus."],
@@ -25,14 +25,14 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Loot,
         "count",
         "Chest Counter",
         ["How many chests wait at Croesus, who keeps 60 of them.", "Combien de coffres attendent chez Croesus, qui en garde 60."],
         &[toggle("count.alert", "Alert When Full", true), toggle("count.ring", "Alert Sound", true).on("count.alert")],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Loot,
         "unopened",
         "Croesus Run Colors",
         ["In Croesus' menu: green, nothing opened yet; yellow, a Dungeon Chest Key still opens a chest; red, nothing left.", "Dans le menu de Croesus : vert, rien d'ouvert ; jaune, une Dungeon Chest Key ouvre encore un coffre ; rouge, plus rien à ouvrir."],
@@ -43,7 +43,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Loot,
         "chests",
         "Chest Profit",
         ["What the chest you open at the end of a run is worth, and a guard on the good ones.", "Ce que vaut le coffre ouvert en fin de partie, et une protection pour les bons."],
@@ -486,18 +486,26 @@ pub fn over(pen: &mut Pen, w: &World, screen: &ScreenView<'_>) {
         }
         Shown::Chest(_) if on("chests") => {
             if let Some(chest) = all.chests.first() {
-                let text = format!("Profit: {}{}", sign(chest.profit(true)), short(chest.profit(true)));
-                let wide = pen.width(&text);
-                pen.text_at(&text, [screen.rect[0] + screen.rect[2] - wide - 7.0, screen.rect[1] + 6.0], WHITE, 1.0, true);
-                if is("chests.panel") {
+                // The profit over the menu only when the panel, which tells it, is off.
+                if !is("chests.panel") {
+                    let text = format!("Profit: {}{}", sign(chest.profit(true)), short(chest.profit(true)));
+                    let wide = pen.width(&text);
+                    pen.text_at(&text, [screen.rect[0] + screen.rect[2] - wide - 7.0, screen.rect[1] + 6.0], WHITE, 1.0, true);
+                } else {
                     let (lines, size) = (detailed(chest, &all.seen), pen.size());
                     let [x, y, own] = crate::hud::placed(&HUDS[3]);
                     let fit = crate::gui::scale(size);
                     let wide = lines.iter().map(|l| pen.width(l)).fold(1.0, f32::max);
+                    // A whole number of the screen's pixels for each of the font's, or it blurs.
+                    // At size 1, as many as the menu's own writing has.
+                    let dots = host.gui_scale().map_or(2.0, |s| s as f32);
+                    let mut each = (own * dots).round().max(1.0);
                     // Never under the menu, when it was left on that side of it.
-                    let room = (screen.rect[0] - 4.0 - x * fit).max(0.0);
-                    let own = if x * fit < screen.rect[0] - 40.0 { own.min(room / (wide * fit)) } else { own };
-                    pen.moved([0.0; 2], fit, |pen| pen.moved([x, y], own, |pen| { pen.lines(&lines); }));
+                    if x * fit < screen.rect[0] - 40.0 {
+                        let room = screen.rect[0] - 4.0 - x * fit;
+                        each = each.min((room / wide * dots).floor().max(1.0));
+                    }
+                    pen.moved([x * fit, y * fit], each / dots, |pen| { pen.lines(&lines); });
                 }
             }
         }
@@ -553,8 +561,7 @@ pub const HUDS: &[Element] = &[
     element("chestopen", "Open Chest Profit", [20.0, 60.0], || on("chests") && is("chests.panel"), |pen, _, sample| {
         // In play it goes with the menu of the chest.
         sample.then(|| pen.lines(&detailed(&example(), &[example()])))
-    })
-    .sized(1.5),
+    }),
 ];
 fn example() -> Chest {
     let drop = |shown: &str, price: f64| Drop { shown: shown.into(), id: String::new(), price, essence: false };
@@ -565,15 +572,21 @@ fn example() -> Chest {
 fn detailed(chest: &Chest, seen: &[Chest]) -> Vec<String> {
     let name = |kind: usize| KINDS[kind].0.trim_end_matches(" Chest");
     let gain = |n: f64| format!("{}{}", if n < 0.0 { "§c" } else { "§6" }, short(n));
-    let mut lines = vec![format!("§d§l{} Profit", name(chest.kind)), String::new()];
-    lines.push(format!("§a§lTotal Revenue§r {}", gain(chest.profit(true) + chest.cost)));
+    let mut lines = vec![format!("§d§l{} Chest", name(chest.kind))];
     lines.extend(chest.drops.iter().map(|d| if d.price > 0.0 { format!("{}§r {}", d.shown, gain(d.price)) } else { format!("{}§r §8-", d.shown) }));
     lines.extend(chest.unpriced.iter().map(|shown| format!("{shown}§r §8?")));
     lines.push(String::new());
-    lines.push(format!("§c§lTotal Cost§r §c{}", short(-chest.cost)));
-    lines.extend(chest.costs.iter().map(|(shown, n)| format!("{shown}§r §c{}", short(-n))));
-    lines.extend([String::new(), format!("§a§lProfit§r {}", gain(chest.profit(true))), String::new(), "§d§lAll Chest Profits".into()]);
-    lines.extend(seen.iter().map(|c| format!("§f{} {}", name(c.kind), gain(c.profit(true)))));
+    // One cost is told once; several are listed, and that is the total.
+    match chest.costs.as_slice() {
+        [] | [_] => lines.push(format!("§cCost §c{}", short(-chest.cost))),
+        costs => lines.extend(costs.iter().map(|(shown, n)| format!("{shown}§r §c{}", short(-n)))),
+    }
+    lines.push(format!("§a§lProfit§r {}", gain(chest.profit(true))));
+    let others: Vec<String> = seen.iter().filter(|c| c.kind != chest.kind).map(|c| format!("§7{} {}", name(c.kind), gain(c.profit(true)))).collect();
+    if !others.is_empty() {
+        lines.push(String::new());
+        lines.extend(others);
+    }
     lines
 }
 /// The chests of a run still to open with their profits, in the order they are given.
@@ -718,7 +731,7 @@ mod tests {
     fn an_open_chest_is_told_in_detail() {
         let mut found = chest(&lines("§7Contents|§9Recombobulator 3000|§5Mystery||§7Cost|§62,000,000 Coins|§9Dungeon Chest Key||§eClick to open!"), 5, 31, &price, &|_| false);
         let told: Vec<String> = detailed(&found, &[found.clone()]).iter().map(|l| plain(l)).collect();
-        assert_eq!(told, ["Bedrock Profit", "", "Total Revenue 8,0M", "Recombobulator 3000 8,0M", "Mystery ?", "", "Total Cost -2,1M", "2,000,000 Coins -2,0M", "Dungeon Chest Key -100,0k", "", "Profit 5,9M", "", "All Chest Profits", "Bedrock 5,9M"]);
+        assert_eq!(told, ["Bedrock Chest", "Recombobulator 3000 8,0M", "Mystery ?", "", "2,000,000 Coins -2,0M", "Dungeon Chest Key -100,0k", "Profit 5,9M"]);
         // From the items themselves, when the chest tells its cost only.
         let book = written(&lines("§fEnchanted Book|§d§lWisdom I|§7Rest")).unwrap();
         assert!(found.holds(plain(&book).trim(), &book, &price, &|_| false));

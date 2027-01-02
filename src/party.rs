@@ -16,7 +16,7 @@ const FLOORS: [&str; 8] = ["ENTRANCE", "ONE", "TWO", "THREE", "FOUR", "FIVE", "S
 const TIERS: [&str; 5] = ["NORMAL", "HOT", "BURNING", "FIERY", "INFERNAL"];
 pub const FEATURES: &[Feature] = &[
     feature(
-        Cat::Dungeon,
+        Cat::Party,
         "party",
         "Party Helper",
         ["Answers what the party asks for in its chat, beside the commands HQL answers.", "Répond aux demandes de l'équipe dans son chat, en plus des commandes auxquelles HQL répond."],
@@ -35,14 +35,14 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Party,
         "partyhud",
         "Party HUD",
         ["Who is in the party, who leads it, and who is online.", "Qui est dans l'équipe, qui la dirige, et qui est en ligne."],
         &[toggle("partyhud.invites", "Show Pending Invites", true)],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Party,
         "requeue",
         "Auto Requeue",
         ["Starts the next run once this one is over.", "Lance la partie suivante une fois celle-ci finie."],
@@ -55,7 +55,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Party,
         "finder",
         "Party Finder",
         ["The level a party asks for and the classes it misses, on its head in the Party Finder.", "Le niveau demandé par une équipe et les classes qui lui manquent, sur sa tête dans le Party Finder."],

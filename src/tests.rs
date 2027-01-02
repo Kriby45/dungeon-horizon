@@ -15,7 +15,7 @@ pub fn alone() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
     let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let mut all = cfg::Cfg::new();
-    for feature in crate::features().filter(|f| matches!(f.cat, cfg::Cat::Dungeon | cfg::Cat::Floor7)) {
+    for feature in crate::features().filter(|f| !matches!(f.cat, cfg::Cat::Settings) && !matches!(f.id, "bossbar" | "salvage")) {
         all.switch(feature.id);
     }
     ASKED.iter().for_each(|id| all.put(id, Value::Bool(true)));
@@ -276,12 +276,12 @@ fn the_menu_opens_features_and_keeps_what_is_chosen() {
     let log = p.look();
     picture("menu", &log);
     // Further down in its column.
-    p.mouse = [190.0, 200.0];
+    p.mouse = [260.0, 200.0];
     p.look();
     p.gui.wheel(-20.0);
-    p.click("Secrets", 0);
-    assert!(!cfg::on("secrets"));
     p.click("Secrets", 1);
+    assert!(!cfg::on("secrets"));
+    p.click("Secrets", 0);
     p.click("Highlight Clicked Secret", 0);
     assert!(!cfg::is("secrets.mark"));
     let log = p.look();
@@ -314,4 +314,11 @@ fn elements_move_on_the_hud_page() {
     let mut p = Player::new(Page::Hud);
     let log = p.look();
     picture("hud", &log);
+}
+
+/// A file saved or read in the wrong encoding shows on screen.
+#[test]
+fn no_text_is_garbled() {
+    let window = include_str!("gui.rs");
+    assert!(!window.contains('\u{c2}') && !window.contains('\u{c3}'));
 }

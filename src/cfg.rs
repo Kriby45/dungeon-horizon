@@ -4,17 +4,20 @@ use crate::text;
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard, PoisonError};
 
-/// The panels of the menu.
+/// The tabs of the menu, by what is in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cat {
-    General,
-    Dungeon,
+    Map,
+    Puzzles,
+    Combat,
+    Run,
+    Party,
+    Loot,
     Floor7,
-    Visual,
-    Misc,
+    Terminals,
+    Settings,
 }
-pub const CATS: [(Cat, &str); 5] = [(Cat::General, "GENERAL"), (Cat::Dungeon, "DUNGEON"), (Cat::Floor7, "Floor 7"), (Cat::Visual, "VISUAL"), (Cat::Misc, "MISC")];
-
+pub const CATS: [(Cat, &str); 9] = [(Cat::Map, "Map & Rooms"), (Cat::Puzzles, "Puzzles"), (Cat::Combat, "Mobs & Combat"), (Cat::Run, "Run Info"), (Cat::Party, "Party"), (Cat::Loot, "Loot"), (Cat::Floor7, "Floor 7"), (Cat::Terminals, "Terminals"), (Cat::Settings, "Settings")];
 /// What a button of the menu does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
@@ -115,6 +118,11 @@ pub const fn feature(cat: Cat, id: &'static str, name: &'static str, tip: [&'sta
     Feature { id, cat, name, tip, on: false, sets }
 }
 impl Feature {
+    /// One of a dungeon's that waits to be chosen all the same.
+    pub const fn rests(mut self) -> Self {
+        self.on = false;
+        self
+    }
     pub const fn starts(mut self) -> Self {
         self.on = true;
         self

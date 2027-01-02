@@ -33,7 +33,6 @@ mod terms;
 mod tests;
 mod text;
 mod stats;
-mod tools;
 mod wire;
 mod world;
 
@@ -49,6 +48,11 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use world::{Target, free, here, world};
 
 const ID: &str = "dungeon";
+/// The short commands that start a floor, with the word the server knows it by.
+const FLOORS: [(&str, &str); 14] = [
+    ("f1", "one"), ("f2", "two"), ("f3", "three"), ("f4", "four"), ("f5", "five"), ("f6", "six"), ("f7", "seven"),
+    ("m1", "one"), ("m2", "two"), ("m3", "three"), ("m4", "four"), ("m5", "five"), ("m6", "six"), ("m7", "seven"),
+];
 
 /// What the features remember of the game.
 #[derive(Default)]
@@ -66,14 +70,12 @@ pub struct All {
     chests: chests::Chests,
     party: party::Party,
     extra: extra::Extra,
-    looks: looks::Looks,
-    tools: tools::Tools,
     pub spots: spots::Spots,
     pub routes: routes::Routes,
 }
 const GENERAL: &[Feature] = &[
     feature(
-        Cat::General,
+        Cat::Settings,
         "gui",
         "Click GUI",
         ["The colours of this menu, and how its features are sorted.", "Les couleurs de ce menu, et l'ordre de ses fonctions."],
@@ -81,12 +83,13 @@ const GENERAL: &[Feature] = &[
             toggle("gui.theme", "Follow HQL's theme", true).tip("Takes the colour of the theme chosen in HQL.", "Prend la couleur du thème choisi dans HQL."),
             color("gui.accent", "Accent Color", 0xFF63_B0D9, false).off("gui.theme"),
             pick("gui.sort", "Sort Features", 1, &["Name", "Width", "None"]),
+            pick("gui.layout", "Keyboard", 0, &["AZERTY", "QWERTY"]),
             button("Edit HUD", Act::Hud),
         ],
     )
     .starts(),
     feature(
-        Cat::General,
+        Cat::Settings,
         "class",
         "Class Colors",
         ["The colour of each class, on the map, in the leap menu and around the party.", "La couleur de chaque classe, sur la carte, dans le menu de téléportation et autour de l'équipe."],
@@ -102,15 +105,15 @@ const GENERAL: &[Feature] = &[
     )
     .starts(),
 ];
-const FEATURES: &[&[Feature]] = &[GENERAL, mapdraw::FEATURES, clear::FEATURES, spots::FEATURES, routes::FEATURES, leap::FEATURES, foes::FEATURES, puzzles::FEATURES, seventh::FEATURES, devices::FEATURES, dragons::FEATURES, terms::FEATURES, sims::FEATURES, gear::FEATURES, chests::FEATURES, party::FEATURES, extra::FEATURES, looks::FEATURES, tools::FEATURES, stats::FEATURES];
+const FEATURES: &[&[Feature]] = &[GENERAL, mapdraw::FEATURES, clear::FEATURES, spots::FEATURES, routes::FEATURES, leap::FEATURES, foes::FEATURES, puzzles::FEATURES, seventh::FEATURES, devices::FEATURES, dragons::FEATURES, terms::FEATURES, sims::FEATURES, gear::FEATURES, chests::FEATURES, party::FEATURES, extra::FEATURES, looks::FEATURES, stats::FEATURES];
 pub fn features() -> impl Iterator<Item = &'static Feature> {
     FEATURES.iter().copied().flatten()
 }
-pub const HUDS: &[&[hud::Element]] = &[mapdraw::HUDS, clear::HUDS, foes::HUDS, puzzles::HUDS, seventh::HUDS, devices::HUDS, dragons::HUDS, terms::HUDS, gear::HUDS, chests::HUDS, party::HUDS, extra::HUDS, looks::HUDS, tools::HUDS];
-pub const HEARS: &[world::Hears] = &[mapdraw::hear, clear::hear, foes::hear, puzzles::hear, seventh::hear, devices::hear, dragons::hear, terms::hear, leap::hear, spots::hear, routes::hear, gear::hear, chests::hear, party::hear, extra::hear, looks::hear, tools::hear];
+pub const HUDS: &[&[hud::Element]] = &[mapdraw::HUDS, clear::HUDS, foes::HUDS, puzzles::HUDS, seventh::HUDS, devices::HUDS, dragons::HUDS, terms::HUDS, gear::HUDS, chests::HUDS, party::HUDS, extra::HUDS];
+pub const HEARS: &[world::Hears] = &[mapdraw::hear, clear::hear, foes::hear, puzzles::hear, seventh::hear, devices::hear, dragons::hear, terms::hear, leap::hear, spots::hear, routes::hear, gear::hear, chests::hear, party::hear, extra::hear];
 /// What reads the bodies of packets.
 pub const READS: &[fn(&mut world::World, &dyn ClientHost, &str, &[u8])] = &[clear::read, foes::read, puzzles::read, seventh::read, devices::read, dragons::read, terms::read, leap::read];
-const MARKS: &[mark::Mark] = &[clear::mark, foes::mark, puzzles::mark, seventh::mark, devices::mark, dragons::mark, spots::mark, routes::mark, gear::mark, looks::mark, tools::mark];
+const MARKS: &[mark::Mark] = &[clear::mark, foes::mark, puzzles::mark, seventh::mark, devices::mark, dragons::mark, spots::mark, routes::mark];
 const STOPS: &[world::Stops] = &[puzzles::stops, devices::stops];
 
 static GUI: LazyLock<Mutex<gui::Gui>> = LazyLock::new(Mutex::default);
@@ -159,7 +162,8 @@ fn keep(host: &mut dyn ClientHost) {
     }
     if host.millis() >= later.theme {
         later.theme = host.millis() + 1000;
-        let said = ConfigPath::new("hql/theme").ok().and_then(|f| host.config_files().read(&f).ok()).map(|said| String::from_utf8_lossy(&said).into_owned());
+        // HQL's file is not this mod's to open through `config_files`: it is read where it lies.
+        let said = std::fs::read_to_string(host.instance_dir().join("config/hql/theme")).ok();
         pen::follow_theme(said.as_deref());
         if cfg::cfg().dirty && !own(host) {
             let said = cfg::cfg().write();
@@ -185,7 +189,7 @@ fn keep(host: &mut dyn ClientHost) {
         w.paul = clear::paul();
         // Only who plays there needs to know.
         let asks = w.dungeon && cfg::on("score") && host.millis() >= later.mayor;
-        let sells = chests::asks(&w) || cfg::on("price") && !w.menu.is_empty();
+        let sells = chests::asks(&w);
         drop(w);
         for (n, url) in chests::SOURCES.iter().enumerate() {
             if sells && host.millis() >= later.prices[n] {
@@ -232,9 +236,8 @@ fn count(now: u64) {
 struct Shown;
 #[mod_api::horizon_part]
 impl ItemPart for Shown {
-    fn item_decorations(&self, host: &dyn ClientHost, event: &mut ItemDecorationsEvent<'_>) {
+    fn item_decorations(&self, _: &dyn ClientHost, event: &mut ItemDecorationsEvent<'_>) {
         gear::over_item(event.stack, [event.x, event.y], event.draw);
-        looks::over_item(host, event.stack, [event.x, event.y], event.draw);
     }
 }
 fn own(host: &dyn ClientHost) -> bool {
@@ -290,8 +293,7 @@ impl Hooks for Mod {
         party::HQL.store(context.mods().ids().any(|id| id == "hql"), Relaxed);
         registrar.register_key_mapping(KeyRegistration::new("menu", "key.keyboard.right.shift").label("key.dungeon.menu").context(KeyConflictContext::InGame));
         let _ = foes::FIREWORK.set(registrar.particle_key("minecraft:firework"));
-        let _ = gear::PUFFS.set(["minecraft:dust", "minecraft:happy_villager", "minecraft:flame"].map(|id| registrar.particle_key(id)));
-        for item in ["minecraft:player_head", "minecraft:enchanted_book", "minecraft:cake"] {
+        for item in ["minecraft:player_head"] {
             let item = registrar.item_key(item);
             registrar.item_part(item, Shown);
         }
@@ -303,6 +305,7 @@ impl Hooks for Mod {
     }
     fn register_client_commands(&self, _: &mut dyn ClientHost, event: &mut RegisterClientCommandsEvent<'_>) {
         event.commands.extend(["de", "de hud", "de water", "de gyro", "de gyro berserk", "de gyro archer", "de route next", "de route back", "de route reset", "dungeonexplorer", "termsim", "ndw", "ndw add", "ndw edit", "ndw remove", "ndw clear", "croesusblacklist", "pcbl", "reparty"].map(Command::new));
+        event.commands.extend(FLOORS.iter().map(|f| Command::new(f.0)));
     }
     fn command(&self, host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
         match event.command.trim() {
@@ -310,6 +313,12 @@ impl Hooks for Mod {
             "de hud" => open(gui::Page::Hud),
             "de water" => puzzles::again(&mut world()),
             "reparty" => party::reparty(&mut world()),
+            floor if FLOORS.iter().any(|f| f.0 == floor) => {
+                if let Some((_, number)) = FLOORS.iter().find(|f| f.0 == floor) {
+                    let kind = if floor.starts_with('m') { "master_catacombs" } else { "catacombs" };
+                    world().out.command(format!("joininstance {kind}_floor_{number}"));
+                }
+            }
             "termsim" => {
                 sims::open(&mut world());
                 open(gui::Page::Sim);
@@ -355,7 +364,6 @@ impl Hooks for Mod {
     }
     fn client_packet(&self, host: &mut dyn ClientHost, event: &mut ClientPacketEvent<'_>) {
         if event.packet.id.path() == "ping" {
-            extra::ALIVE.store(host.millis(), std::sync::atomic::Ordering::Relaxed);
             let mut w = world();
             if w.dungeon {
                 w.beat(host);
@@ -377,12 +385,6 @@ impl Hooks for Mod {
                     w.hits(host);
                 }
             }
-            "use_item" => {
-                if let Some(mut w) = free() {
-                    tools::uses(&mut w);
-                }
-            }
-            "sign_update" if tools::swallows() => return Flow::Cancel,
             "container_close" => {
                 if let Some(mut w) = free() {
                     w.menu.clear();
@@ -439,7 +441,7 @@ impl Hooks for Mod {
     fn play_sound(&self, _: &dyn LoopContext, event: &mut PlaySoundEvent<'_>) {
         let sound = event.original;
         world::heard(&sound.identifier, sound.position, sound.volume, sound.pitch);
-        if event.starting && event.sound.is_some() && (foes::breaks(&sound.identifier) || tools::hit(&sound.identifier)) {
+        if event.starting && event.sound.is_some() && foes::breaks(&sound.identifier) {
             *event.sound = None;
         }
     }
@@ -451,38 +453,23 @@ impl Hooks for Mod {
     fn render_living_pre(&self, _: &dyn ClientHost, event: &mut RenderLivingPreEvent<'_>) -> Flow {
         if world::hides(event.entity.id) { Flow::Cancel } else { Flow::Continue }
     }
-    fn render_name_tag(&self, host: &dyn ClientHost, event: &mut RenderNameTagEvent<'_>) {
-        if cfg::on("names") {
-            if cfg::is("names.own") && host.local_player().is_some_and(|p| p.entity().id() == event.entity_id) {
-                event.visible = true;
-            }
-            if cfg::is("names.dinner") && event.visible && event.kind != "minecraft:player" && looks::upside(event.entity_id) {
-                event.visible = false;
-            }
-        }
+    fn render_name_tag(&self, _: &dyn ClientHost, event: &mut RenderNameTagEvent<'_>) {
         if world::hides(event.entity_id) || world::nameless(event.entity_id) {
             event.visible = false;
         }
     }
     fn client_particle_added(&self, _: &dyn LoopContext, event: &mut ClientParticleAddedEvent<'_>) -> Flow {
-        if foes::puffs(event.options.ty, event.position) || gear::puffs(event.options, event.position) { Flow::Cancel } else { Flow::Continue }
+        if foes::puffs(event.options.ty, event.position) { Flow::Cancel } else { Flow::Continue }
     }
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
         keep(host);
         follow_menu(host);
-        if let Some(bright) = here(host).then(|| looks::follow(&mut world())).flatten() {
-            host.set_fullbright(bright);
-        }
         // Not `playing`: that is false under any menu, and what is in the menus is read here too.
         if host.local_player().is_none() || !here(host) {
             return;
         }
-        if host.playing() && let Some(down) = tools::sprints(host) {
-            let _ = host.set_mapping_down("key.sprint", down);
-        }
         let mut out = {
             let mut w = world();
-            looks::aims(host, &w);
             w.follow(host);
             std::mem::take(&mut w.out)
         };
@@ -493,13 +480,6 @@ impl Hooks for Mod {
         w.out.join(new);
     }
 
-    fn gui_layer_pre(&self, host: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
-        if !DARKENED.swap(true, Relaxed) && here(host) {
-            looks::darken(event.draw, false);
-        }
-        let gone = looks::hides(event.layer) || event.layer.ends_with("overlay_message") && free().is_some_and(|w| looks::bar(host, &w, event.draw));
-        if gone && here(host) { Flow::Cancel } else { Flow::Continue }
-    }
     fn gui_layer_post(&self, host: &dyn ClientHost, event: &mut GuiLayerPostEvent<'_>) {
         if event.layer.ends_with("boss_overlay") {
             looks::bosses(&mut pen::Pen::new(event.draw, host, host.millis()));
@@ -508,39 +488,6 @@ impl Hooks for Mod {
     fn customize_boss_event_progress(&self, _: &dyn ClientHost, event: &mut CustomizeBossEventProgressEvent<'_>) -> Flow {
         let ours = free().is_some_and(|w| looks::boss(&w, &text::flat(&event.bar.name), event.bar.progress, [event.x, event.y]));
         if ours { Flow::Cancel } else { Flow::Continue }
-    }
-    fn hud_status_layout(&self, _: &mut dyn ClientHost, event: &mut HudStatusLayoutEvent<'_>) {
-        if let Some(level) = looks::experience() {
-            if event.layout.contextual_bar == ContextualBar::Experience {
-                event.layout.contextual_bar = ContextualBar::Empty;
-            }
-            event.layout.show_experience_level &= level;
-        }
-    }
-    fn sky_environment(&self, _: &dyn ClientHost, event: &mut SkyEnvironmentEvent) {
-        if let Some(day) = looks::day() {
-            event.day_time = day;
-        }
-    }
-    fn camera_type_cycle(&self, _: &mut dyn ClientHost, event: &mut CameraTypeCycleEvent<'_>) {
-        if cfg::on("camera") && cfg::is("camera.front") && *event.next == CameraType::ThirdPersonFront {
-            *event.next = CameraType::FirstPerson;
-        }
-    }
-    fn extract_block_screen_effect(&self, _: &dyn ClientHost, event: &mut ExtractBlockScreenEffectEvent) -> Flow {
-        let gone = cfg::on("camera")
-            && match event.effect {
-                BlockScreenEffect::Fire => cfg::is("camera.fire"),
-                BlockScreenEffect::Water => cfg::is("camera.water"),
-                BlockScreenEffect::Block => cfg::is("camera.block"),
-            };
-        if gone { Flow::Cancel } else { Flow::Continue }
-    }
-    fn camera_overlay_pre(&self, _: &dyn ClientHost, event: &mut CameraOverlayPreEvent<'_>) -> Flow {
-        if event.overlay == CameraOverlay::Portal && cfg::on("camera") && cfg::is("camera.portal") { Flow::Cancel } else { Flow::Continue }
-    }
-    fn block_highlight(&self, host: &dyn ClientHost, _: &mut BlockHighlightEvent) -> Flow {
-        if cfg::on("block") && here(host) && free().is_some_and(|w| looks::looked(&w, host).is_some()) { Flow::Cancel } else { Flow::Continue }
     }
     fn item_tooltip(&self, _: &dyn ClientHost, event: &mut ItemTooltipEvent<'_>) {
         if cfg::on("finder") && let Some(w) = free() {
@@ -556,7 +503,6 @@ impl Hooks for Mod {
     }
     fn mouse_button_pre(&self, host: &mut dyn ClientHost, event: &mut MouseButtonPreEvent) -> Flow {
         if event.pressed && host.playing() {
-            extra::clicked(event.button as usize, host.millis());
             if let Some(mut w) = free() {
                 extra::pressed(&mut w, &gui::button_name(event.button));
                 puzzles::pressed_key(&mut w, &gui::button_name(event.button));
@@ -582,10 +528,7 @@ impl Hooks for Mod {
     }
 
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
-        DARKENED.store(false, Relaxed);
-        if here(host) {
-            looks::darken(event.draw, true);
-        }        if own(host) || host.debug_overlay_visible() || !here(host) {
+        if own(host) || host.debug_overlay_visible() || !here(host) {
             return;
         }
         let Some(w) = free() else { return };
@@ -605,7 +548,6 @@ impl Hooks for Mod {
     fn render_frame_pre(&self, host: &mut dyn ClientHost, _: &mut RenderFramePreEvent) {
         terms::frame(host);
         leap::frame(host);
-        tools::frame(host);
         let ability = free().and_then(|mut w| w.all.extra.ability.take());
         if let Some(ultimate) = ability {
             extra::cast(host, ultimate);
@@ -618,9 +560,6 @@ impl Hooks for Mod {
             return Flow::Cancel;
         }
         if let (ContainerMouseInput::Button { pressed: true, .. }, Some(slot)) = (event.input, event.menu.hovered_slot(host)) {
-            if tools::refuses(&w, slot) {
-                return Flow::Cancel;
-            }
             if chests::refuses(&w, host, slot, event.modifiers & 2 != 0) {
                 w.out.tell("&cBlocked Rerolling Chest");
                 return Flow::Cancel;
@@ -629,15 +568,9 @@ impl Hooks for Mod {
         Flow::Continue
     }
     fn screen_render_pre(&self, host: &dyn ClientHost, event: &mut ScreenRenderPreEvent<'_>) -> Flow {
-        let Some(mut w) = free() else { return Flow::Continue };
+        let Some(w) = free() else { return Flow::Continue };
         if event.screen.menu.is_none() {
-            if !tools::prices(&mut w, host, event.screen.id) {
-                return Flow::Continue;
-            }
-            let mut pen = pen::Pen::new(event.draw, host, host.millis());
-            pen.mouse = event.screen.mouse;
-            tools::draw_price(&mut pen, &w);
-            return Flow::Cancel;
+            return Flow::Continue;
         }
         let mut pen = pen::Pen::new(event.draw, host, host.millis());
         pen.mouse = event.screen.mouse;
@@ -659,15 +592,6 @@ impl Hooks for Mod {
     fn screen_mouse_button_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
         let [_, _, w, h] = event.screen.rect;
         if !ours(host, event.screen.id) {
-            if let Some(mut w) = free() {
-                if tools::prices(&mut w, host, event.screen.id) {
-                    tools::price_press(&mut w, event.screen.mouse, screen_size(host, event.screen));
-                    return Flow::Cancel;
-                }
-                if event.screen.menu.is_some() && tools::pressed(&mut w, host, &gui::button_name(event.button)) {
-                    return Flow::Cancel;
-                }
-            }
             return over_menu(host, event.screen, |w, size| {
                 terms::press(w, host, event.screen.mouse, event.button == 1, size);
                 if leap::covers(w) {
@@ -699,15 +623,6 @@ impl Hooks for Mod {
     fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
         let held = event.modifiers;
         if !ours(host, event.screen.id) {
-            if let Some(mut w) = free() {
-                if tools::prices(&mut w, host, event.screen.id) && event.key != "key.keyboard.escape" {
-                    tools::price_key(&mut w, event.key);
-                    return Flow::Cancel;
-                }
-                if event.screen.menu.is_some() && !event.repeat && tools::pressed(&mut w, host, event.key) {
-                    return Flow::Cancel;
-                }
-            }
             if event.screen.menu.is_some() && !event.repeat && let Some(mut w) = free().filter(|w| leap::covers(w)) && leap::pressed(&mut w, event.key) {
                 return Flow::Cancel;
             }
@@ -726,10 +641,6 @@ impl Hooks for Mod {
     }
     fn screen_char_typed_pre(&self, host: &dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
         if !ours(host, event.screen.id) {
-            if let Some(mut w) = free() && tools::prices(&mut w, host, event.screen.id) {
-                tools::price_typed(&mut w, event.c);
-                return Flow::Cancel;
-            }
             return Flow::Continue;
         }
         menu().typed(event.c);

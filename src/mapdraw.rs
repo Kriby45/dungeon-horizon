@@ -65,7 +65,7 @@ const SETS: &[Set] = &[
     color("map.door_entrance", "Entrance Door", rgba(0, 124, 0, 255), true),
 ];
 pub const FEATURES: &[Feature] = &[feature(
-    Cat::Dungeon,
+    Cat::Map,
     "map",
     "Dungeon Map",
     ["The map of the dungeon: its rooms, their secrets, the doors and the party.", "La carte du donjon : ses salles, leurs secrets, les portes et l'équipe."],

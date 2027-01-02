@@ -879,9 +879,6 @@ impl World {
     }
     /// A packet whose body tells what no list of the game does.
     pub fn packet(&mut self, host: &dyn ClientHost, name: &str, body: &[u8]) {
-        if name == "set_equipment" {
-            crate::gear::read(self, host, name, body);
-        }
         match name {
             "add_entity" => self.shown.extend(wire::Body(body).id()),
             "remove_entities" => wire::goes(body).iter().for_each(|id| {

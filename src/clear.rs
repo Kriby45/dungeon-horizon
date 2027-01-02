@@ -49,7 +49,7 @@ pub fn paul() -> bool {
 pub const MODES: &[&str] = &["Outline", "Fill", "Filled Outline"];
 pub const FEATURES: &[Feature] = &[
     feature(
-        Cat::Dungeon,
+        Cat::Map,
         "secrets",
         "Secrets",
         ["Shows the secrets of the room, and marks and rings each one found.", "Affiche les secrets de la salle, et marque chacun de ceux trouvés avec un son."],
@@ -70,7 +70,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Map,
         "alerts",
         "Room Alerts",
         ["Alerts when your room is cleared, and when its secrets are done.", "Alerte quand votre salle est finie, et quand ses secrets sont faits."],
@@ -84,7 +84,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Map,
         "doors",
         "Door Highlight",
         ["Highlights the doors in sight: those of the blood rush, and those of your room.", "Surligne les portes en vue : celles du chemin vers le sang, et celles de votre salle."],
@@ -104,7 +104,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Map,
         "keys",
         "Key Highlight",
         ["Highlights the wither and blood keys in sight, with a line to them, and tells who takes them.", "Surligne les clés wither et sang en vue, avec une ligne vers elles, et dit qui les prend."],
@@ -125,7 +125,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Run,
         "score",
         "Score Calculator",
         ["Shows the score of the run, and tells the party of it.", "Affiche le score de la partie, et en informe l'équipe."],
@@ -280,13 +280,15 @@ fn tick(w: &mut World, host: &dyn ClientHost) {
     w.all.clear.keys = keys;
 }
 fn tell_key(w: &mut World, said: &str) {
+    const WITHER_KEY: &str = "&0&lKey &f&lPicked Up";
+    const BLOOD_KEY: &str = "&c&lKey &f&lPicked Up";
     let title = match said.trim() {
-        "A Wither Key was picked up!" => ["Obtained Wither Key".to_owned(), String::new()],
-        "A Blood Key was picked up!" => ["Obtained Blood Key".to_owned(), String::new()],
+        "A Wither Key was picked up!" => [WITHER_KEY.to_owned(), String::new()],
+        "A Blood Key was picked up!" => [BLOOD_KEY.to_owned(), String::new()],
         said => {
-            let (Some(who), below) = (match (said.strip_suffix(" has obtained Wither Key!"), said.strip_suffix(" has obtained Blood Key!")) {
-                (Some(who), _) => (Some(who), "&0Wither Key"),
-                (_, who) => (who, "&cBlood Key"),
+            let (Some(who), key) = (match (said.strip_suffix(" has obtained Wither Key!"), said.strip_suffix(" has obtained Blood Key!")) {
+                (Some(who), _) => (Some(who), WITHER_KEY),
+                (_, who) => (who, BLOOD_KEY),
             }) else {
                 return;
             };
@@ -296,7 +298,7 @@ fn tell_key(w: &mut World, said: &str) {
                 Some(mate) if is("keys.role") => format!("{}{}", mate.class.code(), mate.class.name()),
                 _ => format!("&f{who}"),
             };
-            [format!("{name} &fPicked Up"), below.to_owned()]
+            [key.to_owned(), name]
         }
     };
     let rush = w.run.blood.is_none() && w.room.is_some_and(|r| w.grid.way.is_empty() || w.grid.way.contains(&r));

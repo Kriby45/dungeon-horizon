@@ -11,9 +11,9 @@ use crate::rooms::{Block, Blocks, Point};
 use crate::run::Class;
 use crate::text::{amp, between, cut, number, party, plain};
 use crate::wire::Body;
-use crate::world::{Ground, Task, What, World, far, middle, within};
+use crate::world::{Ground, Task, What, World, block_of, far, look, middle, within};
 use crate::{item, wire};
-use mod_api::{ClientHost, ItemStack};
+use mod_api::{ClientHost, ClipBlock, ClipFluid, ItemStack};
 use std::collections::{HashMap, HashSet};
 
 pub const FEATURES: &[Feature] = &[
@@ -55,9 +55,9 @@ pub const FEATURES: &[Feature] = &[
             toggle("ticks.py", "Storm PY Timer", true),
         ],
     ),
-    feature(Cat::Dungeon, "terracotta", "Terracotta Timer", ["The time before each terracotta comes back on floor 6.", "Le temps avant que chaque terracotta revienne à l'étage 6."], &[]),
+    feature(Cat::Puzzles, "terracotta", "Terracotta Timer", ["The time before each terracotta comes back on floor 6.", "Le temps avant que chaque terracotta revienne à l'étage 6."], &[]),
     feature(
-        Cat::Dungeon,
+        Cat::Puzzles,
         "gyrospot",
         "Gyro Block",
         ["Marks the blocks to gyro as Berserk and as Archer during the terracottas of floor 6. Choose them once: aim at one in the boss room and type /de gyro.", "Marque les blocs à gyro en Berserk et en Archer pendant les terracottas de l'étage 6. Choisissez-les une fois : visez-en un dans la salle du boss et tapez /de gyro."],
@@ -99,7 +99,7 @@ pub const FEATURES: &[Feature] = &[
         &[color("wither.maxor", "Maxor", 0xFF58_04A4, false), color("wither.storm", "Storm", 0xFF00_D0FF, false), color("wither.goldor", "Goldor", 0xFFFF_FFFF, false), color("wither.necron", "Necron", 0xFFFF_0000, false)],
     ),
     feature(
-        Cat::Dungeon,
+        Cat::Combat,
         "ragnarock",
         "Ragnarock",
         ["Alerts of the Ragnarock.", "Des alertes pour la Ragnarock."],
@@ -130,16 +130,16 @@ pub const FEATURES: &[Feature] = &[
             slide("gate.width", "Line Width", 2.5, 1.0, 10.0, 0.1, "").among("gate.mode", &[0, 2]),
         ],
     ),
-    feature(Cat::Dungeon, "poison", "Arrow Poison", ["The arrow poisons you have left.", "Les poisons de flèches qu'il vous reste."], &[]),
+    feature(Cat::Combat, "poison", "Arrow Poison", ["The arrow poisons you have left.", "Les poisons de flèches qu'il vous reste."], &[]),
     feature(
-        Cat::Floor7,
+        Cat::Terminals,
         "melody",
         "Melody Alert",
         ["Tells the party you have the Melody terminal, and how far you are.", "Prévient l'équipe que vous avez le terminal Melody, et de votre avancée."],
         &[line("melody.text", "Melody Message", "I ❤ Melody"), pick("melody.mode", "Progress Mode", 0, &["1/3", "33%"])],
     ),
     feature(
-        Cat::Floor7,
+        Cat::Terminals,
         "melodies",
         "Melody Display",
         ["How far someone else's Melody is.", "L'avancée du Melody de quelqu'un d'autre."],
@@ -153,7 +153,7 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     feature(
-        Cat::Floor7,
+        Cat::Terminals,
         "terms",
         "Terminal Highlight",
         ["Marks the terminals left in your section.", "Marque les terminaux restants de votre section."],
@@ -481,7 +481,7 @@ pub fn command(w: &mut World, host: &dyn ClientHost, class: &str) {
     let Some(of) = GYROS.iter().find(|g| g.class == class) else {
         return w.out.tell("&cSay for which class: /de gyro berserk or /de gyro archer.");
     };
-    match crate::tools::aimed(w, host) {
+    match aimed(w, host) {
         Some(at) => choose(w, of, at),
         None => w.out.tell("&cAim at the top block of the floor, 25 blocks away at most."),
     }
@@ -804,6 +804,22 @@ pub fn turned(body: &[u8]) -> Option<(u32, u8)> {
         [.., 10, 1, turn @ 0..=7, 255] => Some((wire::Body(body).id()?, *turn)),
         _ => None,
     }
+}
+
+/// The block the wand would pull to, when there is room over it.
+fn aimed(w: &World, host: &dyn ClientHost) -> Option<Block> {
+    let ground = Ground::of(host)?;
+    let look = look(w.turn);
+    let to: Point = std::array::from_fn(|n| w.eye[n] + look[n] * 25.0);
+    let hit = ground.level.clip(host, w.eye, to, ClipBlock::Collider, ClipFluid::None)?;
+    if hit.miss {
+        return None;
+    }
+    // Just past the face that was hit.
+    let at = block_of(std::array::from_fn(|n| hit.location[n] + look[n] * 0.001));
+    let over = ground.name([at[0], at[1] + 1, at[2]])?;
+    let room = crate::rooms::is_air(over) || over.ends_with("carpet") || ["grass", "fern", "flower", "torch", "vine", "button", "rail"].iter().any(|n| over.contains(n)) && over != "grass_block";
+    room.then_some(at)
 }
 
 #[cfg(test)]

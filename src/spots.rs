@@ -10,7 +10,7 @@ use mod_api::{ClientHost, CrosshairTarget};
 use std::collections::{HashMap, HashSet};
 
 pub const FEATURES: &[Feature] = &[feature(
-    Cat::Dungeon,
+    Cat::Map,
     "waypoints",
     "Dungeon Waypoints",
     ["Marks the secrets of the room, and your own places: /ndw add while looking at a block.", "Marque les secrets de la salle, et vos propres endroits : /ndw add en regardant un bloc."],
